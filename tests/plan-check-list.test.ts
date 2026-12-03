@@ -25,12 +25,12 @@ const viewer = user('Viewer', 'v3t_viewer');
 /** The standard list of decision D9, exactly. */
 const D9 = [
   { id: 'heatset', name: 'Heatset', startDays: 10, endDays: 7, active: true },
-  { id: 'peach_brush', name: 'Peach/brush', startDays: 0, endDays: 0, active: true },
+  { id: 'peach_brush', name: 'Peach/Brush', startDays: 7, endDays: 7, active: true },
   { id: 'cpb', name: 'CPB', startDays: 12, endDays: 9, active: true },
   { id: 'singeing', name: 'Singeing', startDays: 7, endDays: 7, active: true },
   { id: 'subcontract', name: 'Subcontract', startDays: 0, endDays: 0, active: true },
-  { id: 'yd_pre', name: 'YD Pre', startDays: 6, endDays: 4, active: true },
-  { id: 'yd_post', name: 'YD Post', startDays: 6, endDays: 4, active: true },
+  { id: 'yd_pre', name: 'YD Pre', startDays: 7, endDays: 4, active: true },
+  { id: 'yd_post', name: 'YD Post', startDays: 7, endDays: 4, active: true },
   { id: 'mercerized', name: 'Mercerized', startDays: 11, endDays: 9, active: true },
   { id: 'semibleach', name: 'Semibleach', startDays: 6, endDays: 5, active: true },
 ];
@@ -425,5 +425,36 @@ describe('formatDhakaDateTime', () => {
     }
     expect(formatDhakaDateTime(undefined)).toBe('');
     expect(formatDhakaDateTime('not a date')).toBe('');
+  });
+});
+
+describe('legacy v1 system default upgrade', () => {
+  it('upgrades untouched version 1 system defaults (Peach/brush 0/0, YD 6/4) to current defaults without touching custom edits', async () => {
+    const legacy = D9.map((item) => {
+      if (item.id === 'peach_brush') return { ...item, name: 'Peach/brush', startDays: 0, endDays: 0 };
+      if (item.id === 'yd_pre' || item.id === 'yd_post') return { ...item, startDays: 6, endDays: 4 };
+      return item;
+    });
+    const now = new Date('2026-11-21T00:00:00.000Z');
+    await rawCollection('planningsettings').insertOne({
+      _id: 'planCheckList' as any,
+      value: legacy,
+      version: 1,
+      updatedBy: 'system',
+      createdAt: now,
+      updatedAt: now,
+    });
+    const upgraded = await PlanCheckListService.get(admin);
+    expect(upgraded.items).toEqual(D9);
+    expect(upgraded.version).toBe(1);
+
+    // Custom saved list (version >= 2) must never be touched even if values happen to look similar.
+    await rawCollection('planningsettings').updateOne(
+      { _id: 'planCheckList' as any },
+      { $set: { value: legacy, version: 2, updatedBy: 'v3t_admin' } }
+    );
+    const custom = await PlanCheckListService.get(admin);
+    expect(custom.items).toEqual(legacy);
+    expect(custom.version).toBe(2);
   });
 });

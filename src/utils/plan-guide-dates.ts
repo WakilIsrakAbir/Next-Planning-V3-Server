@@ -193,3 +193,285 @@ export function guideRowsChanged(
       cellText(a[startKey(row)]) !== cellText(b[startKey(row)]) || cellText(a[endKey(row)]) !== cellText(b[endKey(row)])
   );
 }
+
+/* ---------------- Color-wise Check Point & Qty Setup Auto-Plan (Rules 01.1 - 05) ---------------- */
+
+export interface QtySetupTier {
+  id: string;
+  fromKg: number;
+  toKg: number;
+  knitStart: number;
+  knitEnd: number;
+  knitYdPreStart: number;
+  knitYdPreEnd: number;
+  knitYdPostStart: number;
+  knitYdPostEnd: number;
+  ydPreStart: number;
+  ydPreEnd: number;
+  ydPostStart: number;
+  ydPostEnd: number;
+  floorStart: number;
+  floorEnd: number;
+  lockStart: number;
+  lockEnd: number;
+}
+
+export type AutoPlanKnitRule = 'rule01_1' | 'rule01_2_pre' | 'rule01_2_post' | '';
+export type AutoPlanYdRule = 'yd_pre' | 'yd_post' | '';
+
+export interface ColorAutoPlanResult {
+  autoPlan: GuideDates;
+  lead: GuideLead;
+  peachBrushApplied: boolean;
+  knitRule: AutoPlanKnitRule;
+  ydRule: AutoPlanYdRule;
+}
+
+export interface OrderColorEntry {
+  colorKey: string;
+  color: string;
+}
+
+export const DEFAULT_COLOR_KEY = '_default';
+
+export const EMPTY_GUIDE_DATES: Readonly<GuideDates> = Object.freeze({
+  ydStart: '',
+  ydEnd: '',
+  knitStart: '',
+  knitEnd: '',
+  dyeStart: '',
+  dyeEnd: '',
+  floorStart: '',
+  floorEnd: '',
+  lockStart: '',
+  lockEnd: '',
+});
+
+export function emptyGuideDates(): GuideDates {
+  return { ...EMPTY_GUIDE_DATES };
+}
+
+export function normalizeColorKey(color: unknown): string {
+  if (typeof color !== 'string' && typeof color !== 'number') return '';
+  return String(color).trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+export function normCheckName(name: unknown): string {
+  if (typeof name !== 'string') return '';
+  return name.trim().toLowerCase().replace(/\s*\/\s*/g, '/').replace(/\s+/g, ' ');
+}
+
+export function isYdPreCheck(check: Pick<PlanCheck, 'id' | 'name'> | null | undefined): boolean {
+  if (!check) return false;
+  return check.id === 'yd_pre' || normCheckName(check.name) === 'yd pre';
+}
+
+export function isYdPostCheck(check: Pick<PlanCheck, 'id' | 'name'> | null | undefined): boolean {
+  if (!check) return false;
+  return check.id === 'yd_post' || normCheckName(check.name) === 'yd post';
+}
+
+export function isPeachBrushCheck(check: Pick<PlanCheck, 'id' | 'name'> | null | undefined): boolean {
+  if (!check) return false;
+  return check.id === 'peach_brush' || normCheckName(check.name) === 'peach/brush';
+}
+
+/** Parses Booking Qty (kg) from General Info (numbers or comma-formatted numeric strings). */
+export function parseBookingQtyKg(value: unknown): number | null {
+  if (typeof value === 'number') return Number.isFinite(value) && value >= 0 ? value : null;
+  if (typeof value !== 'string') return null;
+  const cleaned = value.replace(/,/g, '').trim();
+  if (!cleaned || !/^\d+(\.\d+)?$/.test(cleaned)) return null;
+  const num = Number(cleaned);
+  return Number.isFinite(num) && num >= 0 ? num : null;
+}
+
+/** Resolves the Booking Qty (kg) from General Info `requiredQtyKgs`, or sums item RequiredQtyKgs if blank. */
+export function resolveOrderBookingQtyKg(order: Record<string, unknown> | null | undefined): number | null {
+  if (!order) return null;
+  const direct = parseBookingQtyKg(order.requiredQtyKgs);
+  if (direct !== null && direct > 0) return direct;
+  const itemArrays = [
+    order.knittingItems,
+    order.dyeingItems,
+    order.finishingItems,
+    order.deliveryItems,
+    order.ydItems,
+  ];
+  let sum = 0;
+  let found = false;
+  for (const arr of itemArrays) {
+    if (!Array.isArray(arr)) continue;
+    for (const item of arr) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const q = parseBookingQtyKg(rec.RequiredQtyKgs ?? rec.requiredQtyKgs ?? rec['Req Qty'] ?? rec.Qty);
+      if (q !== null && q > 0) {
+        sum += q;
+        found = true;
+      }
+    }
+    if (found) return sum;
+  }
+  return direct;
+}
+
+/** Matches a Booking Qty (kg) to a Qty Setup tier; handles decimal values between adjacent integer bounds. */
+export function matchQtySetupTier(
+  tiers: readonly QtySetupTier[] | null | undefined,
+  bookingQtyKg: number | null
+): QtySetupTier | null {
+  if (bookingQtyKg === null || !Number.isFinite(bookingQtyKg) || bookingQtyKg < 0 || !Array.isArray(tiers) || tiers.length === 0) {
+    return null;
+  }
+  const sorted = [...tiers].sort((a, b) => a.fromKg - b.fromKg || a.toKg - b.toKg);
+  const exact = sorted.find((t) => bookingQtyKg >= t.fromKg && bookingQtyKg <= t.toKg);
+  if (exact) return exact;
+  const rounded = Math.round(bookingQtyKg);
+  return sorted.find((t) => rounded >= t.fromKg && rounded <= t.toKg) ?? null;
+}
+
+/**
+ * Rule 02 (Dyeing) Check Point lead: largest startDays and largest endDays separately over Active Yes criteria,
+ * excluding Peach/Brush (which applies only to Delivery Floor & Delivery Lock in Rules 03 + 04).
+ */
+export function computeDyeingLead(
+  checks: readonly PlanCheck[] | null | undefined,
+  yesIds: readonly string[] | null | undefined
+): GuideLead {
+  const filtered = (Array.isArray(checks) ? checks : []).filter((check) => !isPeachBrushCheck(check));
+  return computeLead(filtered, yesIds);
+}
+
+/**
+ * Computes YD, Knit, Dye, Floor, and Lock Start/End dates for one Color row using:
+ * - Rule 01.1 / 01.2 (Knit, Knit-YD Pre, Knit-YD Post; YD Post takes precedence if both YD Pre & Post are Yes)
+ * - Rule 02 (Dye = Knit + max Active Check Point excluding Peach/Brush)
+ * - Rule 03 & 04 (Floor / Lock = Dye + Qty Setup Floor/Lock + Peach/Brush days if Peach/Brush is Yes)
+ * - Rule 05 (YD = Yarn Date + YD Pre/Post Start, and YD End = YD Start + YD Pre/Post End; blank if neither is Yes)
+ */
+export function computeColorAutoPlan(input: {
+  yarnDate: unknown;
+  yesIds: readonly string[] | null | undefined;
+  checks: readonly PlanCheck[] | null | undefined;
+  tier: QtySetupTier | null | undefined;
+}): ColorAutoPlanResult {
+  const list = Array.isArray(input.checks) ? input.checks : [];
+  const yesSet = new Set(Array.isArray(input.yesIds) ? input.yesIds : []);
+  const activeYes = list.filter((c) => !!c && c.active === true && yesSet.has(c.id));
+  const hasYdPre = activeYes.some(isYdPreCheck);
+  const hasYdPost = activeYes.some(isYdPostCheck);
+  const peachCheck = activeYes.find(isPeachBrushCheck) ?? null;
+  const lead = computeDyeingLead(list, input.yesIds);
+  const yarnIso = toIsoDay(input.yarnDate);
+  const tier = input.tier;
+
+  if (!yarnIso || !tier) {
+    return {
+      autoPlan: emptyGuideDates(),
+      lead,
+      peachBrushApplied: Boolean(peachCheck),
+      knitRule: '',
+      ydRule: '',
+    };
+  }
+
+  let ydStart = '';
+  let ydEnd = '';
+  let ydRule: AutoPlanYdRule = '';
+  if (hasYdPost) {
+    ydStart = addDaysIso(yarnIso, tier.ydPostStart);
+    ydEnd = addDaysIso(ydStart, tier.ydPostEnd);
+    ydRule = 'yd_post';
+  } else if (hasYdPre) {
+    ydStart = addDaysIso(yarnIso, tier.ydPreStart);
+    ydEnd = addDaysIso(ydStart, tier.ydPreEnd);
+    ydRule = 'yd_pre';
+  }
+
+  let knitStart = '';
+  let knitEnd = '';
+  let knitRule: AutoPlanKnitRule = '';
+  if (hasYdPost) {
+    knitStart = addDaysIso(yarnIso, tier.knitYdPostStart);
+    knitEnd = addDaysIso(knitStart, tier.knitYdPostEnd);
+    knitRule = 'rule01_2_post';
+  } else if (hasYdPre) {
+    knitStart = addDaysIso(yarnIso, tier.knitYdPreStart);
+    knitEnd = addDaysIso(knitStart, tier.knitYdPreEnd);
+    knitRule = 'rule01_2_pre';
+  } else {
+    knitStart = addDaysIso(yarnIso, tier.knitStart);
+    knitEnd = addDaysIso(knitStart, tier.knitEnd);
+    knitRule = 'rule01_1';
+  }
+
+  const dyeStart = addDaysIso(knitStart, lead.startDays);
+  const dyeEnd = addDaysIso(knitEnd, lead.endDays);
+
+  const peachStart = peachCheck ? leadDays(peachCheck.startDays) : 0;
+  const peachEnd = peachCheck ? leadDays(peachCheck.endDays) : 0;
+
+  const floorStart = addDaysIso(dyeStart, wholeDays(tier.floorStart) + peachStart);
+  const floorEnd = addDaysIso(dyeEnd, wholeDays(tier.floorEnd) + peachEnd);
+
+  const lockStart = addDaysIso(dyeStart, wholeDays(tier.lockStart) + peachStart);
+  const lockEnd = addDaysIso(dyeEnd, wholeDays(tier.lockEnd) + peachEnd);
+
+  return {
+    autoPlan: {
+      ydStart,
+      ydEnd,
+      knitStart,
+      knitEnd,
+      dyeStart,
+      dyeEnd,
+      floorStart,
+      floorEnd,
+      lockStart,
+      lockEnd,
+    },
+    lead,
+    peachBrushApplied: Boolean(peachCheck),
+    knitRule,
+    ydRule,
+  };
+}
+
+/** Collects unique Color entries from an Order's department item arrays in pipeline/appearance order. */
+export function collectOrderColors(order: Record<string, unknown> | null | undefined): OrderColorEntry[] {
+  if (!order) return [];
+  const seen = new Map<string, string>();
+  const arrays = [
+    order.knittingItems,
+    order.dyeingItems,
+    order.deliveryItems,
+    order.finishingItems,
+    order.ydItems,
+  ];
+  for (const arr of arrays) {
+    if (!Array.isArray(arr)) continue;
+    for (const raw of arr) {
+      if (!raw || typeof raw !== 'object') continue;
+      const item = raw as Record<string, unknown>;
+      const itemData =
+        item.itemData && typeof item.itemData === 'object' ? (item.itemData as Record<string, unknown>) : null;
+      const rawColor =
+        item.Color ??
+        item.Colour ??
+        item['Fab Color'] ??
+        itemData?.Color ??
+        itemData?.Colour ??
+        itemData?.['Fab Color'];
+      if (typeof rawColor !== 'string' && typeof rawColor !== 'number') continue;
+      const display = String(rawColor).trim().replace(/\s+/g, ' ');
+      if (!display || display === '-' || display.toLowerCase() === 'n/a') continue;
+      const key = normalizeColorKey(display);
+      if (key && !seen.has(key)) seen.set(key, display);
+    }
+  }
+  if (seen.size === 0) {
+    return [{ colorKey: DEFAULT_COLOR_KEY, color: 'Default' }];
+  }
+  return Array.from(seen.entries()).map(([colorKey, color]) => ({ colorKey, color }));
+}

@@ -54,6 +54,33 @@ const invalid = (message: string): HttpError => new HttpError(400, message, 'INV
 
 const storedItems = (value: unknown): IPlanCheckItem[] => (Array.isArray(value) ? (value as IPlanCheckItem[]) : []);
 
+const LEGACY_2026_11_21_DEFAULTS = [
+  { id: 'heatset', name: 'Heatset', startDays: 10, endDays: 7, active: true },
+  { id: 'peach_brush', name: 'Peach/brush', startDays: 0, endDays: 0, active: true },
+  { id: 'cpb', name: 'CPB', startDays: 12, endDays: 9, active: true },
+  { id: 'singeing', name: 'Singeing', startDays: 7, endDays: 7, active: true },
+  { id: 'subcontract', name: 'Subcontract', startDays: 0, endDays: 0, active: true },
+  { id: 'yd_pre', name: 'YD Pre', startDays: 6, endDays: 4, active: true },
+  { id: 'yd_post', name: 'YD Post', startDays: 6, endDays: 4, active: true },
+  { id: 'mercerized', name: 'Mercerized', startDays: 11, endDays: 9, active: true },
+  { id: 'semibleach', name: 'Semibleach', startDays: 6, endDays: 5, active: true },
+] as const;
+
+function isLegacySystemDefault(value: unknown): boolean {
+  if (!Array.isArray(value) || value.length !== LEGACY_2026_11_21_DEFAULTS.length) return false;
+  return LEGACY_2026_11_21_DEFAULTS.every((def, idx) => {
+    const item = value[idx];
+    return (
+      isPlainObject(item) &&
+      item.id === def.id &&
+      item.name === def.name &&
+      item.startDays === def.startDays &&
+      item.endDays === def.endDays &&
+      item.active === def.active
+    );
+  });
+}
+
 const isDays = (value: unknown): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= MAX_DAYS;
 
@@ -137,7 +164,18 @@ export class PlanCheckListService {
   /** The stored document, created with the standard criteria on first use. */
   private static async load() {
     const existing = await PlanningSetting.findById(PLAN_CHECK_LIST_ID).lean();
-    if (existing) return existing;
+    if (existing) {
+      // Safely sync untouched system-seeded defaults from the previous 0/0 & 6/4 standard to 7/7 & 7/4.
+      if (existing.version === 1 && existing.updatedBy === 'system' && isLegacySystemDefault(existing.value)) {
+        const synced = await PlanningSetting.findOneAndUpdate(
+          { _id: PLAN_CHECK_LIST_ID, version: 1, updatedBy: 'system' },
+          { $set: { value: planCheckListDefaults() } },
+          { returnDocument: 'after' }
+        ).lean();
+        if (synced) return synced;
+      }
+      return existing;
+    }
     await PlanCheckListService.ensure();
     const created = await PlanningSetting.findById(PLAN_CHECK_LIST_ID).lean();
     if (!created) throw new Error('The Plan Check List could not be created.');

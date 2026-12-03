@@ -135,4 +135,30 @@ describe('GET /api/orders/:orderNo: guide', () => {
     expect((await get('V3T-HG1', '?dept=dyeing&fresh=1')).body.guide).toEqual(saved.body);
     expect(await rawCollection('orderplanguides').countDocuments({})).toBe(1);
   });
+
+  it('saves color-wise Check Point + Auto Plan via PUT /api/orders/:orderNo/plan-guide', async () => {
+    await Order.create({ orderNo: 'V3T-HG-CLR', buyer: 'V3T BUYER', requiredQtyKgs: 1326, ...TNA } as any);
+    const res = await put('V3T-HG-CLR', {
+      colorGuides: [
+        { color: 'Black', yarnDate: '2026-11-28', yesIds: ['heatset', 'yd_pre'] },
+      ],
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.bookingQtyKg).toBe(1326);
+    expect(res.body.qtyTierId).toBe('qty_0_1500');
+    expect(res.body.colorGuides).toHaveLength(1);
+    expect(res.body.colorGuides[0].autoPlan).toEqual({
+      ydStart: '2026-12-05',
+      ydEnd: '2026-12-12',
+      knitStart: '2026-12-02',
+      knitEnd: '2026-12-07',
+      dyeStart: '2026-12-12',
+      dyeEnd: '2026-12-14',
+      floorStart: '2026-12-19',
+      floorEnd: '2026-12-21',
+      lockStart: '2026-12-24',
+      lockEnd: '2026-12-26',
+    });
+    expect((await get('V3T-HG-CLR')).body.guide).toEqual(res.body);
+  });
 });

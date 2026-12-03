@@ -7,12 +7,12 @@ import type { IPlanCheckItem } from '../models/PlanningSetting.model.js';
 
 export const PLAN_CHECK_LIST_DEFAULTS: readonly Readonly<IPlanCheckItem>[] = Object.freeze([
   { id: 'heatset', name: 'Heatset', startDays: 10, endDays: 7, active: true },
-  { id: 'peach_brush', name: 'Peach/brush', startDays: 0, endDays: 0, active: true },
+  { id: 'peach_brush', name: 'Peach/Brush', startDays: 7, endDays: 7, active: true },
   { id: 'cpb', name: 'CPB', startDays: 12, endDays: 9, active: true },
   { id: 'singeing', name: 'Singeing', startDays: 7, endDays: 7, active: true },
   { id: 'subcontract', name: 'Subcontract', startDays: 0, endDays: 0, active: true },
-  { id: 'yd_pre', name: 'YD Pre', startDays: 6, endDays: 4, active: true },
-  { id: 'yd_post', name: 'YD Post', startDays: 6, endDays: 4, active: true },
+  { id: 'yd_pre', name: 'YD Pre', startDays: 7, endDays: 4, active: true },
+  { id: 'yd_post', name: 'YD Post', startDays: 7, endDays: 4, active: true },
   { id: 'mercerized', name: 'Mercerized', startDays: 11, endDays: 9, active: true },
   { id: 'semibleach', name: 'Semibleach', startDays: 6, endDays: 5, active: true },
 ].map((item) => Object.freeze(item)));

@@ -94,9 +94,25 @@ describe('PUT plan-guide: first save', () => {
     expect(guide.updatedAt).toBeInstanceOf(Date);
 
     const stored = await guideDoc();
-    expect(Object.keys(stored!).sort()).toEqual(
-      ['_id', 'checks', 'checklistVersion', 'createdAt', 'dates', 'lead', 'orderNo', 'tna', 'updatedAt', 'updatedBy', 'version', 'yesIds'].sort()
-    );
+    expect(Object.keys(stored!).sort()).toEqual([
+      '_id',
+      'bookingQtyKg',
+      'checklistVersion',
+      'checks',
+      'colorGuides',
+      'createdAt',
+      'dates',
+      'lead',
+      'orderNo',
+      'qtySetupSnapshot',
+      'qtySetupVersion',
+      'qtyTierId',
+      'tna',
+      'updatedAt',
+      'updatedBy',
+      'version',
+      'yesIds',
+    ]);
     expect(stored!.dates).toEqual(DATES);
     expect(stored!.lead).toEqual(guide.lead);
     expect(stored!.tna.deliEnd).toBe('TBA'); // raw T&A value
@@ -439,5 +455,133 @@ describe('clearOrderDetailCache', () => {
     expect(await read('V3T-A')).toBe(a2[0]);
     expect(await read('V3T-A', 'dyeing')).toBe(a2[1]);
     expect(await read('V3T-A_B_C', 'knitting')).toBe(abc);
+  });
+});
+
+describe('PUT plan-guide: color-wise Check Point & Auto Plan (Rules 01.1 - 05)', () => {
+  it('computes per-color Auto Plan using Order Booking Qty and Qty Setup, excluding Peach/Brush from Dye', async () => {
+    await Order.create({
+      orderNo: 'V3T-CLR-1',
+      buyer: 'V3T BUYER',
+      requiredQtyKgs: 8000, // tier 5001-12000: Knit 4/11, Knit-YD Pre 4/15, Knit-YD Post -6/20, YD Pre 7/7, YD Post 8/20, Floor 7/7, Lock 12/12
+      yarnDate: '2026-11-28',
+    } as any);
+
+    const saved = await PlanGuideService.save(planner, 'V3T-CLR-1', {
+      colorGuides: [
+        { color: 'Black', yarnDate: '2026-11-28', yesIds: ['heatset', 'cpb'] },
+        { color: 'Dark Navy', yarnDate: '2026-11-28', yesIds: ['yd_post', 'peach_brush'] },
+      ],
+    });
+
+    expect(saved.version).toBe(1);
+    expect(saved.bookingQtyKg).toBe(8000);
+    expect(saved.qtyTierId).toBe('qty_5001_12000');
+    expect(saved.yesIds).toEqual(['heatset', 'peach_brush', 'cpb', 'yd_post']);
+    expect(saved.colorGuides).toHaveLength(2);
+
+    const black = saved.colorGuides[0];
+    expect(black.colorKey).toBe('black');
+    expect(black.peachBrushApplied).toBe(false);
+    expect(black.lead).toMatchObject({ startDays: 12, endDays: 9 });
+    expect(black.autoPlan).toEqual({
+      ydStart: '',
+      ydEnd: '',
+      knitStart: '2026-12-02', // +4
+      knitEnd: '2026-12-13', // +11
+      dyeStart: '2026-12-14', // +12
+      dyeEnd: '2026-12-22', // +9
+      floorStart: '2026-12-21', // +7
+      floorEnd: '2026-12-29', // +7
+      lockStart: '2026-12-26', // +12
+      lockEnd: '2027-01-03', // +12
+    });
+
+    const navy = saved.colorGuides[1];
+    expect(navy.colorKey).toBe('dark navy');
+    expect(navy.peachBrushApplied).toBe(true);
+    // Dye lead excludes Peach/Brush; only YD Post (7/4) counts!
+    expect(navy.lead).toMatchObject({ startDays: 7, endDays: 4, startFromIds: ['yd_post'] });
+    expect(navy.autoPlan).toEqual({
+      ydStart: '2026-12-06', // +8
+      ydEnd: '2026-12-26', // +20
+      knitStart: '2026-11-22', // -6 before Yarn Date!
+      knitEnd: '2026-12-12', // +20
+      dyeStart: '2026-11-29', // +7
+      dyeEnd: '2026-12-16', // +4
+      floorStart: '2026-12-13', // +7 +7
+      floorEnd: '2026-12-30', // +7 +7
+      lockStart: '2026-12-18', // +12 +7
+      lockEnd: '2027-01-04', // +12 +7
+    });
+
+    const usage = (await PlanCheckListService.get(admin)).usage!;
+    expect(usage.cpb).toBe(1);
+    expect(usage.yd_post).toBe(1);
+    expect(usage.peach_brush).toBe(1);
+  });
+
+  it('keeps an inactive criterion only on colors that already had it Yes, not on sibling colors', async () => {
+    await insertGuideOrder('V3T-CLR-INACT');
+    await PlanGuideService.save(planner, 'V3T-CLR-INACT', {
+      colorGuides: [
+        { color: 'Black', yarnDate: '2026-11-28', yesIds: ['cpb'] },
+        { color: 'Navy', yarnDate: '2026-11-28', yesIds: ['heatset'] },
+      ],
+    });
+    await PlanCheckListService.save(admin, {
+      items: PLAN_CHECK_LIST_DEFAULTS.map((item) => (item.id === 'cpb' ? { ...item, active: false } : item)),
+      version: 1,
+    });
+
+    const keptOnBlack = await PlanGuideService.save(planner, 'V3T-CLR-INACT', {
+      colorGuides: [
+        { color: 'Black', yarnDate: '2026-11-28', yesIds: ['cpb'] },
+        { color: 'Navy', yarnDate: '2026-11-28', yesIds: ['heatset'] },
+      ],
+      version: 1,
+    });
+    expect(keptOnBlack.colorGuides[0].yesIds).toEqual(['cpb']);
+
+    await expectError(
+      PlanGuideService.save(planner, 'V3T-CLR-INACT', {
+        colorGuides: [
+          { color: 'Black', yarnDate: '2026-11-28', yesIds: ['cpb'] },
+          { color: 'Navy', yarnDate: '2026-11-28', yesIds: ['heatset', 'cpb'] },
+        ],
+        version: 2,
+      }),
+      400,
+      {
+        code: 'INVALID',
+        message: 'Navy: Checkpoint "CPB" is inactive in the Plan Check List, so it cannot be set to Yes.',
+      }
+    );
+  });
+
+  it('rejects duplicate colors, blank colors, and invalid per-color yarnDate with 400 INVALID', async () => {
+    await insertGuideOrder('V3T-CLR-ERR');
+    await expectError(
+      PlanGuideService.save(planner, 'V3T-CLR-ERR', { colorGuides: [] }),
+      400,
+      { code: 'INVALID', message: 'colorGuides: at least one color Check Point row is required.' }
+    );
+    await expectError(
+      PlanGuideService.save(planner, 'V3T-CLR-ERR', {
+        colorGuides: [
+          { color: 'Black', yarnDate: '2026-11-28', yesIds: [] },
+          { color: ' black ', yarnDate: '2026-11-28', yesIds: [] },
+        ],
+      }),
+      400,
+      { code: 'INVALID', message: 'Color "black" is listed more than once.' }
+    );
+    await expectError(
+      PlanGuideService.save(planner, 'V3T-CLR-ERR', {
+        colorGuides: [{ color: 'Black', yarnDate: '28-11-2026', yesIds: [] }],
+      }),
+      400,
+      { code: 'INVALID', message: 'Color "Black": Yarn Date must be empty or a date (YYYY-MM-DD).' }
+    );
   });
 });

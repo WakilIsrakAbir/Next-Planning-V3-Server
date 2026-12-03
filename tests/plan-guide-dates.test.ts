@@ -1,13 +1,21 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PLAN_CHECK_LIST_DEFAULTS } from '../src/constants/plan-check-list-defaults.js';
+import { QTY_SETUP_DEFAULTS } from '../src/constants/qty-setup-defaults.js';
 import { formatExcelDate } from '../src/utils/excel-date.js';
 import {
+  DEFAULT_COLOR_KEY,
   GUIDE_DATE_KEYS,
   addDaysIso,
+  collectOrderColors,
+  computeColorAutoPlan,
+  computeDyeingLead,
   computeGuideDefaults,
   computeLead,
   guideRowsChanged,
   isIsoDay,
+  matchQtySetupTier,
+  parseBookingQtyKg,
+  resolveOrderBookingQtyKg,
   toIsoDay,
   type PlanCheck,
 } from '../src/utils/plan-guide-dates.js';
@@ -227,7 +235,7 @@ describe('computeLead (D10: per-column maxima)', () => {
       endFromIds: ['heatset', 'singeing'],
     });
     expect(computeLead(D9, ['yd_post', 'yd_pre'])).toEqual({
-      startDays: 6,
+      startDays: 7,
       endDays: 4,
       startFrom: ['YD Pre', 'YD Post'],
       endFrom: ['YD Pre', 'YD Post'],
@@ -245,13 +253,13 @@ describe('computeLead (D10: per-column maxima)', () => {
   });
 
   it('a Yes criterion of 0/0 alone gives 0/0 and holds both maxima', () => {
-    expect(computeLead(D9, ['peach_brush'])).toEqual({
+    expect(computeLead(D9, ['subcontract'])).toEqual({
       startDays: 0,
       endDays: 0,
-      startFrom: ['Peach/brush'],
-      endFrom: ['Peach/brush'],
-      startFromIds: ['peach_brush'],
-      endFromIds: ['peach_brush'],
+      startFrom: ['Subcontract'],
+      endFrom: ['Subcontract'],
+      startFromIds: ['subcontract'],
+      endFromIds: ['subcontract'],
     });
   });
 
@@ -329,5 +337,148 @@ describe('isIsoDay', () => {
   it("is true only for a real 'YYYY-MM-DD' day", () => {
     expect(isIsoDay('2026-10-02')).toBe(true);
     for (const bad of ['', '2026-02-30', '46297', 46297, null, 'TBA']) expect(isIsoDay(bad)).toBe(false);
+  });
+});
+
+describe('Booking Qty & Qty Setup matching', () => {
+  it('parses numbers and comma-formatted numeric strings', () => {
+    expect(parseBookingQtyKg(1326)).toBe(1326);
+    expect(parseBookingQtyKg('1,326')).toBe(1326);
+    expect(parseBookingQtyKg(' 5,000.5 ')).toBe(5000.5);
+    expect(parseBookingQtyKg(0)).toBe(0);
+    for (const bad of [-5, '', '-', 'N/A', 'abc', null, undefined, Number.NaN]) {
+      expect(parseBookingQtyKg(bad)).toBeNull();
+    }
+  });
+
+  it('resolves booking qty from requiredQtyKgs or item totals', () => {
+    expect(resolveOrderBookingQtyKg({ requiredQtyKgs: '1,326' })).toBe(1326);
+    expect(
+      resolveOrderBookingQtyKg({
+        requiredQtyKgs: '',
+        knittingItems: [{ RequiredQtyKgs: 600 }, { RequiredQtyKgs: '900' }],
+      })
+    ).toBe(1500);
+    expect(resolveOrderBookingQtyKg(null)).toBeNull();
+  });
+
+  it('matches all 4 Qty Setup tiers including decimal boundary values', () => {
+    expect(matchQtySetupTier(QTY_SETUP_DEFAULTS, 0)?.id).toBe('qty_0_1500');
+    expect(matchQtySetupTier(QTY_SETUP_DEFAULTS, 1326)?.id).toBe('qty_0_1500');
+    expect(matchQtySetupTier(QTY_SETUP_DEFAULTS, 1500.4)?.id).toBe('qty_0_1500');
+    expect(matchQtySetupTier(QTY_SETUP_DEFAULTS, 1500.6)?.id).toBe('qty_1501_5000');
+    expect(matchQtySetupTier(QTY_SETUP_DEFAULTS, 5000)?.id).toBe('qty_1501_5000');
+    expect(matchQtySetupTier(QTY_SETUP_DEFAULTS, 5001)?.id).toBe('qty_5001_12000');
+    expect(matchQtySetupTier(QTY_SETUP_DEFAULTS, 12001)?.id).toBe('qty_12001_990000');
+    expect(matchQtySetupTier(QTY_SETUP_DEFAULTS, 999999)).toBeNull();
+    expect(matchQtySetupTier(QTY_SETUP_DEFAULTS, null)).toBeNull();
+  });
+});
+
+describe('computeColorAutoPlan (Rules 01.1 - 05)', () => {
+  const tier1 = QTY_SETUP_DEFAULTS[0]; // 0 - 1500
+  const tier3 = QTY_SETUP_DEFAULTS[2]; // 5001 - 12000
+
+  it('Rule 01.1 + Rule 02 + Rule 03 + Rule 04 without YD Pre/Post and without Peach/Brush', () => {
+    const res = computeColorAutoPlan({
+      yarnDate: '2026-11-28',
+      yesIds: ['heatset', 'cpb', 'mercerized'],
+      checks: D9,
+      tier: tier1,
+    });
+    expect(res.knitRule).toBe('rule01_1');
+    expect(res.ydRule).toBe('');
+    expect(res.peachBrushApplied).toBe(false);
+    expect(res.lead).toMatchObject({ startDays: 12, endDays: 9 });
+    expect(res.autoPlan).toEqual({
+      ydStart: '',
+      ydEnd: '',
+      knitStart: '2026-12-02', // 2026-11-28 + 4
+      knitEnd: '2026-12-06', // 2026-12-02 + 4
+      dyeStart: '2026-12-14', // 2026-12-02 + 12
+      dyeEnd: '2026-12-15', // 2026-12-06 + 9
+      floorStart: '2026-12-21', // 2026-12-14 + 7
+      floorEnd: '2026-12-22', // 2026-12-15 + 7
+      lockStart: '2026-12-26', // 2026-12-14 + 12
+      lockEnd: '2026-12-27', // 2026-12-15 + 12
+    });
+  });
+
+  it('Rule 01.2 (Knit-YD Pre) + Rule 05 (YD Pre)', () => {
+    const res = computeColorAutoPlan({
+      yarnDate: '2026-11-28',
+      yesIds: ['yd_pre', 'semibleach'],
+      checks: D9,
+      tier: tier1,
+    });
+    expect(res.knitRule).toBe('rule01_2_pre');
+    expect(res.ydRule).toBe('yd_pre');
+    expect(res.lead).toMatchObject({ startDays: 7, endDays: 5 }); // yd_pre start 7 vs semibleach end 5
+    expect(res.autoPlan).toEqual({
+      ydStart: '2026-12-05', // +7
+      ydEnd: '2026-12-12', // ydStart + 7
+      knitStart: '2026-12-02', // +4
+      knitEnd: '2026-12-07', // knitStart + 5
+      dyeStart: '2026-12-09', // knitStart + 7
+      dyeEnd: '2026-12-12', // knitEnd + 5
+      floorStart: '2026-12-16', // dyeStart + 7
+      floorEnd: '2026-12-19', // dyeEnd + 7
+      lockStart: '2026-12-21', // dyeStart + 12
+      lockEnd: '2026-12-24', // dyeEnd + 12
+    });
+  });
+
+  it('Rule 01.2 (Knit-YD Post negative start) + Peach/Brush (Floor/Lock only) + YD Post wins over YD Pre', () => {
+    const res = computeColorAutoPlan({
+      yarnDate: '2026-11-28',
+      yesIds: ['yd_pre', 'yd_post', 'peach_brush'],
+      checks: D9,
+      tier: tier3,
+    });
+    expect(res.knitRule).toBe('rule01_2_post');
+    expect(res.ydRule).toBe('yd_post');
+    expect(res.peachBrushApplied).toBe(true);
+    // Peach/Brush is excluded from Dyeing lead; YD Post (7/4) remains.
+    expect(res.lead).toMatchObject({ startDays: 7, endDays: 4, startFromIds: ['yd_pre', 'yd_post'] });
+    expect(computeDyeingLead(D9, ['peach_brush'])).toMatchObject({ startDays: 0, endDays: 0, startFromIds: [] });
+    expect(res.autoPlan).toEqual({
+      ydStart: '2026-12-06', // 2026-11-28 + 8
+      ydEnd: '2026-12-26', // ydStart + 20
+      knitStart: '2026-11-22', // 2026-11-28 - 6 (before Yarn Date!)
+      knitEnd: '2026-12-12', // knitStart + 20
+      dyeStart: '2026-11-29', // knitStart + 7
+      dyeEnd: '2026-12-16', // knitEnd + 4
+      floorStart: '2026-12-13', // dyeStart + 7 + 7
+      floorEnd: '2026-12-30', // dyeEnd + 7 + 7
+      lockStart: '2026-12-18', // dyeStart + 12 + 7
+      lockEnd: '2027-01-04', // dyeEnd + 12 + 7
+    });
+  });
+
+  it('returns blank dates when yarnDate or tier is missing', () => {
+    const noYarn = computeColorAutoPlan({ yarnDate: '', yesIds: ['cpb'], checks: D9, tier: tier1 });
+    expect(noYarn.autoPlan.knitStart).toBe('');
+    expect(noYarn.knitRule).toBe('');
+    const noTier = computeColorAutoPlan({ yarnDate: '2026-11-28', yesIds: ['cpb'], checks: D9, tier: null });
+    expect(noTier.autoPlan.dyeStart).toBe('');
+  });
+});
+
+describe('collectOrderColors', () => {
+  it('collects case-insensitive unique colors in department order with Default fallback', () => {
+    expect(
+      collectOrderColors({
+        knittingItems: [{ Color: 'Black' }, { itemData: { Color: ' black ' } }],
+        dyeingItems: [{ Color: 'Dark Navy' }],
+        deliveryItems: [{ Colour: 'Grey Marl' }, { Color: 'N/A' }],
+      })
+    ).toEqual([
+      { colorKey: 'black', color: 'Black' },
+      { colorKey: 'dark navy', color: 'Dark Navy' },
+      { colorKey: 'grey marl', color: 'Grey Marl' },
+    ]);
+    expect(collectOrderColors({ ydItems: [{ BodyPart: 'Collar' }] })).toEqual([
+      { colorKey: DEFAULT_COLOR_KEY, color: 'Default' },
+    ]);
   });
 });

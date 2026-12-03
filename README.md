@@ -75,24 +75,26 @@ All routes are under `/api` and, except login, need `Authorization: Bearer <toke
 | `/api/dropdowns`       | Dropdown Master CRUD                                                                                                                                    |
 | `/api/batch`           | `GET /units`, `GET /state`, `POST /commit` (Batch Plan module)                                                                                          |
 | `/api/plan-check-list` | `GET /` (every signed-in user), `PUT /` (Admin or the Plan Check List permission)                                                                       |
+| `/api/qty-setup`       | `GET /` (every signed-in user), `PUT /` (Admin or the Plan Check List permission)                                                                       |
 
-### Order page, Plan Check List and Planning Guide
+### Order page, Plan Check List, Qty Setup and Check Point Guide
 
 - `GET /api/orders/:orderNo` also returns `fingerprints` (one per department), `deptFlags` (`{ inLatestFile, hasItems }` per
-  department) and `guide` (the saved Planning Guide, or `null`). `?fresh=1` skips reading the 60 s details cache.
+  department) and `guide` (the saved Check Point & Auto Plan Guide, or `null`). `?fresh=1` skips reading the 60 s details cache.
 - `POST /api/orders/save-plans` with `{ orderNo, plans: [{ department, fabricItems, orderStatus?, completedDate? }], base? }`
   (`src/services/plan-save.service.ts`): saves 1 to 5 departments of one order in one `OrderDate` write, each stored as
   `save-dates` stores it, and sets their plan statuses. `base` holds the fingerprints the page read; a department changed by
   someone else since is refused with 409 `{ code: 'CONFLICT', message, departments }` and nothing is written. Other errors:
   400 `{ code: 'INVALID', message }`, 404, 500. Answer: `{ message, planData, planStatuses, statusSynced, fingerprints }`.
   No role check, like `save-dates`, which stays unchanged for the old app and the Tracking pages.
-- `PUT /api/orders/:orderNo/plan-guide` with `{ yesIds, dates, version? }` (`src/services/plan-guide.service.ts`): any
-  signed-in user. Saves the order's Planning Guide with a version check (409 `CONFLICT`), 400 `INVALID`, 404. The server
-  computes the lead from the current Plan Check List: the largest Start days and, separately, the largest End days of the
-  criteria that are Yes and Active (`src/utils/plan-guide-dates.ts`). It never changes plan rows, T&A fields or statuses.
-- `GET /api/plan-check-list`: every signed-in user, never 403, `Cache-Control: no-store`; the first read creates the standard
-  list. `PUT /api/plan-check-list` with `{ items, version }`: Admin or `menus.dataManagement.planCheckList === true`, otherwise
-  403 `{ code: 'PERMISSION' }`; 400 `INVALID` names the row; 409 `CONFLICT` when the version changed.
+- `PUT /api/orders/:orderNo/plan-guide` (`src/services/plan-guide.service.ts`): accepts color-wise
+  `{ colorGuides: [{ colorKey?, color, yarnDate, yesIds }], version? }` or legacy `{ yesIds, dates, version? }`. Any signed-in user.
+  The server computes each color's Auto Plan via Rules 01.1–05 (`src/utils/plan-guide-dates.ts`) using General Info Booking Qty,
+  `QtySetupService`, and `PlanCheckListService` (excluding `Peach/Brush` from Dyeing lead and applying it to Delivery Floor/Lock only).
+  Never changes plan rows, T&A fields or statuses.
+- `GET /api/plan-check-list` and `GET /api/qty-setup`: every signed-in user, never 403, `Cache-Control: no-store`; the first read creates
+  defaults. `PUT` requires Admin or `menus.dataManagement.planCheckList === true`, otherwise 403 `{ code: 'PERMISSION' }`;
+  400 `INVALID` names the row; 409 `CONFLICT` when the version changed.
 
 Bodies, rules and status codes in detail: `docs/routing.md` (sections 3.2b, 3.3 and 3.3a) in the workspace folder.
 
