@@ -24,6 +24,8 @@ export interface IPlanCheckItem {
 export interface IPlanningSetting {
   _id: string;
   value: any;
+  /** Default Start & End days for Rule 02 (Dyeing) when all Check Points are No (`planCheckList` setting). */
+  allNoDays?: number;
   version: number;
   updatedBy: string;
   createdAt: Date;
@@ -34,6 +36,7 @@ const planningSettingSchema = new Schema<IPlanningSetting>(
   {
     _id: { type: String, required: true },
     value: { type: Schema.Types.Mixed, default: [] },
+    allNoDays: { type: Number },
     version: { type: Number, default: 0 },
     updatedBy: { type: String, default: '' },
   },

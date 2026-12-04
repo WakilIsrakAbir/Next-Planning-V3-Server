@@ -96,6 +96,7 @@ describe('PUT plan-guide: first save', () => {
     const stored = await guideDoc();
     expect(Object.keys(stored!).sort()).toEqual([
       '_id',
+      'allNoDays',
       'bookingQtyKg',
       'checklistVersion',
       'checks',
@@ -519,6 +520,46 @@ describe('PUT plan-guide: color-wise Check Point & Auto Plan (Rules 01.1 - 05)',
     expect(usage.cpb).toBe(1);
     expect(usage.yd_post).toBe(1);
     expect(usage.peach_brush).toBe(1);
+  });
+
+  it('uses All-No Start & End days (default 7 or custom saved) when all Check Points of a color are No', async () => {
+    await Order.create({
+      orderNo: 'V3T-CLR-ALLNO',
+      buyer: 'V3T BUYER',
+      requiredQtyKgs: 1326, // tier 0-1500: Knit 4/4, Floor 7/7, Lock 12/12
+      yarnDate: '2026-11-28',
+    } as any);
+
+    const first = await PlanGuideService.save(planner, 'V3T-CLR-ALLNO', {
+      colorGuides: [{ color: 'White', yarnDate: '2026-11-28', yesIds: [] }],
+    });
+    expect(first.allNoDays).toBe(7);
+    expect(first.colorGuides[0].lead).toMatchObject({ startDays: 7, endDays: 7, startFrom: ['All Criteria No'] });
+    expect(first.colorGuides[0].autoPlan).toEqual({
+      ydStart: '',
+      ydEnd: '',
+      knitStart: '2026-12-02', // +4
+      knitEnd: '2026-12-06', // +4
+      dyeStart: '2026-12-09', // +7
+      dyeEnd: '2026-12-13', // +7
+      floorStart: '2026-12-16', // +7
+      floorEnd: '2026-12-20', // +7
+      lockStart: '2026-12-21', // +12
+      lockEnd: '2026-12-25', // +12
+    });
+
+    await PlanCheckListService.save(admin, {
+      items: PLAN_CHECK_LIST_DEFAULTS.map((item) => ({ ...item })),
+      allNoDays: 10,
+      version: 1,
+    });
+    const updated = await PlanGuideService.save(planner, 'V3T-CLR-ALLNO', {
+      colorGuides: [{ color: 'White', yarnDate: '2026-11-28', yesIds: [] }],
+      version: 1,
+    });
+    expect(updated.allNoDays).toBe(10);
+    expect(updated.colorGuides[0].autoPlan.dyeStart).toBe('2026-12-12');
+    expect(updated.colorGuides[0].autoPlan.dyeEnd).toBe('2026-12-16');
   });
 
   it('keeps an inactive criterion only on colors that already had it Yes, not on sibling colors', async () => {

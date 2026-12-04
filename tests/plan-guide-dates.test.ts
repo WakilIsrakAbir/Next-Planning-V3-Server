@@ -3,6 +3,7 @@ import { PLAN_CHECK_LIST_DEFAULTS } from '../src/constants/plan-check-list-defau
 import { QTY_SETUP_DEFAULTS } from '../src/constants/qty-setup-defaults.js';
 import { formatExcelDate } from '../src/utils/excel-date.js';
 import {
+  DEFAULT_ALL_NO_DAYS,
   DEFAULT_COLOR_KEY,
   GUIDE_DATE_KEYS,
   addDaysIso,
@@ -440,7 +441,15 @@ describe('computeColorAutoPlan (Rules 01.1 - 05)', () => {
     expect(res.peachBrushApplied).toBe(true);
     // Peach/Brush is excluded from Dyeing lead; YD Post (7/4) remains.
     expect(res.lead).toMatchObject({ startDays: 7, endDays: 4, startFromIds: ['yd_pre', 'yd_post'] });
-    expect(computeDyeingLead(D9, ['peach_brush'])).toMatchObject({ startDays: 0, endDays: 0, startFromIds: [] });
+    // When no Dyeing criteria are Yes (even if Peach/Brush alone is Yes), Rule 02 uses allNoDays (default 7).
+    expect(computeDyeingLead(D9, ['peach_brush'])).toMatchObject({
+      startDays: DEFAULT_ALL_NO_DAYS,
+      endDays: DEFAULT_ALL_NO_DAYS,
+      startFrom: ['All Criteria No'],
+      endFrom: ['All Criteria No'],
+      startFromIds: [],
+      endFromIds: [],
+    });
     expect(res.autoPlan).toEqual({
       ydStart: '2026-12-06', // 2026-11-28 + 8
       ydEnd: '2026-12-26', // ydStart + 20
@@ -453,6 +462,69 @@ describe('computeColorAutoPlan (Rules 01.1 - 05)', () => {
       lockStart: '2026-12-18', // dyeStart + 12 + 7
       lockEnd: '2027-01-04', // dyeEnd + 12 + 7
     });
+  });
+
+  it('Rule 02 uses All-No Start & End days when all Check Points are No (and supports custom allNoDays)', () => {
+    const allNoDefault = computeColorAutoPlan({
+      yarnDate: '2026-11-28',
+      yesIds: [],
+      checks: D9,
+      tier: tier1,
+    });
+    expect(allNoDefault.lead).toMatchObject({
+      startDays: 7,
+      endDays: 7,
+      startFrom: ['All Criteria No'],
+      endFrom: ['All Criteria No'],
+    });
+    expect(allNoDefault.autoPlan).toEqual({
+      ydStart: '',
+      ydEnd: '',
+      knitStart: '2026-12-02', // +4
+      knitEnd: '2026-12-06', // +4
+      dyeStart: '2026-12-09', // knitStart + 7
+      dyeEnd: '2026-12-13', // knitEnd + 7
+      floorStart: '2026-12-16', // dyeStart + 7
+      floorEnd: '2026-12-20', // dyeEnd + 7
+      lockStart: '2026-12-21', // dyeStart + 12
+      lockEnd: '2026-12-25', // dyeEnd + 12
+    });
+
+    const allNoCustom = computeColorAutoPlan({
+      yarnDate: '2026-11-28',
+      yesIds: [],
+      checks: D9,
+      tier: tier1,
+      allNoDays: 10,
+    });
+    expect(allNoCustom.autoPlan.dyeStart).toBe('2026-12-12'); // Dec 02 + 10
+    expect(allNoCustom.autoPlan.dyeEnd).toBe('2026-12-16'); // Dec 06 + 10
+    expect(allNoCustom.autoPlan.floorStart).toBe('2026-12-19');
+    expect(allNoCustom.autoPlan.lockStart).toBe('2026-12-24');
+
+    // Only Peach/Brush = Yes: Dyeing still uses custom allNoDays (5), while Floor/Lock add Peach/Brush (+7)!
+    const peachOnly = computeColorAutoPlan({
+      yarnDate: '2026-11-28',
+      yesIds: ['peach_brush'],
+      checks: D9,
+      tier: tier1,
+      allNoDays: 5,
+    });
+    expect(peachOnly.autoPlan.dyeStart).toBe('2026-12-07'); // Dec 02 + 5
+    expect(peachOnly.autoPlan.dyeEnd).toBe('2026-12-11'); // Dec 06 + 5
+    expect(peachOnly.autoPlan.floorStart).toBe('2026-12-21'); // Dec 07 + 7 + 7 Peach
+    expect(peachOnly.autoPlan.lockStart).toBe('2026-12-26'); // Dec 07 + 12 + 7 Peach
+
+    // Subcontract (0/0) set to Yes uses 0/0, NOT allNoDays
+    const subcontract = computeColorAutoPlan({
+      yarnDate: '2026-11-28',
+      yesIds: ['subcontract'],
+      checks: D9,
+      tier: tier1,
+      allNoDays: 7,
+    });
+    expect(subcontract.lead).toMatchObject({ startDays: 0, endDays: 0, startFromIds: ['subcontract'] });
+    expect(subcontract.autoPlan.dyeStart).toBe('2026-12-02');
   });
 
   it('returns blank dates when yarnDate or tier is missing', () => {

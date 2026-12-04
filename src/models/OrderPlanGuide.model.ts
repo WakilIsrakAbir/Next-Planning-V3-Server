@@ -87,6 +87,8 @@ export interface IOrderPlanGuide {
    */
   checks: IGuideCheck[];
   tna: IGuideTna;
+  /** Configured All-No (Rule 02 Dyeing) Start & End days at save time. */
+  allNoDays?: number;
   /** The Plan Check List version the lead was computed from. */
   checklistVersion: number;
   /** Goes up by one on every save (optimistic locking); `__v` is not used. */
@@ -190,6 +192,7 @@ const orderPlanGuideSchema = new Schema<IOrderPlanGuide>(
       deliEnd: text,
     },
     checklistVersion: { type: Number, default: 0 },
+    allNoDays: { type: Number, default: 7 },
     version: { type: Number, default: 1 },
     updatedBy: text,
   },

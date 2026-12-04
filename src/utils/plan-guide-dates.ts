@@ -331,22 +331,40 @@ export function matchQtySetupTier(
   return sorted.find((t) => rounded >= t.fromKg && rounded <= t.toKg) ?? null;
 }
 
+/** Default Start & End (days) added to Dyeing (Rule 02) when all Dyeing Check Point criteria are No. */
+export const DEFAULT_ALL_NO_DAYS = 7;
+
 /**
  * Rule 02 (Dyeing) Check Point lead: largest startDays and largest endDays separately over Active Yes criteria,
  * excluding Peach/Brush (which applies only to Delivery Floor & Delivery Lock in Rules 03 + 04).
+ * When no Active Dyeing criteria are Yes (all Dyeing Check Points are No), uses `allNoDays` for both Start and End.
  */
 export function computeDyeingLead(
   checks: readonly PlanCheck[] | null | undefined,
-  yesIds: readonly string[] | null | undefined
+  yesIds: readonly string[] | null | undefined,
+  allNoDays: number = DEFAULT_ALL_NO_DAYS
 ): GuideLead {
   const filtered = (Array.isArray(checks) ? checks : []).filter((check) => !isPeachBrushCheck(check));
+  const yes = new Set(Array.isArray(yesIds) ? yesIds : []);
+  const counted = filtered.filter((check) => !!check && check.active === true && yes.has(check.id));
+  if (counted.length === 0) {
+    const fallback = leadDays(allNoDays);
+    return {
+      startDays: fallback,
+      endDays: fallback,
+      startFrom: fallback > 0 ? ['All Criteria No'] : [],
+      endFrom: fallback > 0 ? ['All Criteria No'] : [],
+      startFromIds: [],
+      endFromIds: [],
+    };
+  }
   return computeLead(filtered, yesIds);
 }
 
 /**
  * Computes YD, Knit, Dye, Floor, and Lock Start/End dates for one Color row using:
  * - Rule 01.1 / 01.2 (Knit, Knit-YD Pre, Knit-YD Post; YD Post takes precedence if both YD Pre & Post are Yes)
- * - Rule 02 (Dye = Knit + max Active Check Point excluding Peach/Brush)
+ * - Rule 02 (Dye = Knit + max Active Check Point excluding Peach/Brush; or Knit + allNoDays when all Dyeing Check Points are No)
  * - Rule 03 & 04 (Floor / Lock = Dye + Qty Setup Floor/Lock + Peach/Brush days if Peach/Brush is Yes)
  * - Rule 05 (YD = Yarn Date + YD Pre/Post Start, and YD End = YD Start + YD Pre/Post End; blank if neither is Yes)
  */
@@ -355,6 +373,7 @@ export function computeColorAutoPlan(input: {
   yesIds: readonly string[] | null | undefined;
   checks: readonly PlanCheck[] | null | undefined;
   tier: QtySetupTier | null | undefined;
+  allNoDays?: number;
 }): ColorAutoPlanResult {
   const list = Array.isArray(input.checks) ? input.checks : [];
   const yesSet = new Set(Array.isArray(input.yesIds) ? input.yesIds : []);
@@ -362,7 +381,7 @@ export function computeColorAutoPlan(input: {
   const hasYdPre = activeYes.some(isYdPreCheck);
   const hasYdPost = activeYes.some(isYdPostCheck);
   const peachCheck = activeYes.find(isPeachBrushCheck) ?? null;
-  const lead = computeDyeingLead(list, input.yesIds);
+  const lead = computeDyeingLead(list, input.yesIds, input.allNoDays);
   const yarnIso = toIsoDay(input.yarnDate);
   const tier = input.tier;
 

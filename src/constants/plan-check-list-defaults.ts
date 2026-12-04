@@ -17,6 +17,9 @@ export const PLAN_CHECK_LIST_DEFAULTS: readonly Readonly<IPlanCheckItem>[] = Obj
   { id: 'semibleach', name: 'Semibleach', startDays: 6, endDays: 5, active: true },
 ].map((item) => Object.freeze(item)));
 
+/** Default Start & End (days) used by Rule 02 (Dyeing) when all Dyeing Check Points are No. */
+export const DEFAULT_ALL_NO_DAYS = 7;
+
 /** A fresh, mutable copy of the standard list. */
 export function planCheckListDefaults(): IPlanCheckItem[] {
   return PLAN_CHECK_LIST_DEFAULTS.map((item) => ({ ...item }));

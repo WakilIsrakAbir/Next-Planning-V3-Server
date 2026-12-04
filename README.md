@@ -90,8 +90,8 @@ All routes are under `/api` and, except login, need `Authorization: Bearer <toke
 - `PUT /api/orders/:orderNo/plan-guide` (`src/services/plan-guide.service.ts`): accepts color-wise
   `{ colorGuides: [{ colorKey?, color, yarnDate, yesIds }], version? }` or legacy `{ yesIds, dates, version? }`. Any signed-in user.
   The server computes each color's Auto Plan via Rules 01.1–05 (`src/utils/plan-guide-dates.ts`) using General Info Booking Qty,
-  `QtySetupService`, and `PlanCheckListService` (excluding `Peach/Brush` from Dyeing lead and applying it to Delivery Floor/Lock only).
-  Never changes plan rows, T&A fields or statuses.
+  `QtySetupService`, and `PlanCheckListService` (excluding `Peach/Brush` from Dyeing lead and applying it to Delivery Floor/Lock only;
+  using `allNoDays` for Dyeing Start & End when all Dyeing checkpoints are No, default 7/7). Never changes plan rows, T&A fields or statuses.
 - `GET /api/plan-check-list` and `GET /api/qty-setup`: every signed-in user, never 403, `Cache-Control: no-store`; the first read creates
   defaults. `PUT` requires Admin or `menus.dataManagement.planCheckList === true`, otherwise 403 `{ code: 'PERMISSION' }`;
   400 `INVALID` names the row; 409 `CONFLICT` when the version changed.

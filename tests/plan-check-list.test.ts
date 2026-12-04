@@ -87,9 +87,9 @@ describe('seeding (ensure)', () => {
     expect(list.updatedBy).toBe('system');
     expect(list.updatedAt).toBeInstanceOf(Date);
     const doc = await storedDoc();
-    expect(doc).toMatchObject({ _id: 'planCheckList', value: D9, version: 1, updatedBy: 'system' });
+    expect(doc).toMatchObject({ _id: 'planCheckList', value: D9, allNoDays: 7, version: 1, updatedBy: 'system' });
     expect(doc!.createdAt).toEqual(doc!.updatedAt);
-    expect(Object.keys(doc!).sort()).toEqual(['_id', 'createdAt', 'updatedAt', 'updatedBy', 'value', 'version']);
+    expect(Object.keys(doc!).sort()).toEqual(['_id', 'allNoDays', 'createdAt', 'updatedAt', 'updatedBy', 'value', 'version']);
   });
 
   it('happens only once when the first reads race', async () => {
@@ -139,16 +139,18 @@ describe('seeding (ensure)', () => {
 });
 
 describe('get', () => {
-  it('returns {items, version, updatedBy, updatedAt, defaults, canEdit, usage} for an editor', async () => {
+  it('returns {items, allNoDays, defaultAllNoDays, version, updatedBy, updatedAt, defaults, canEdit, usage} for an editor', async () => {
     const list = await PlanCheckListService.get(admin);
-    expect(Object.keys(list)).toEqual(['items', 'version', 'updatedBy', 'updatedAt', 'defaults', 'canEdit', 'usage']);
+    expect(Object.keys(list)).toEqual(['items', 'allNoDays', 'defaultAllNoDays', 'version', 'updatedBy', 'updatedAt', 'defaults', 'canEdit', 'usage']);
+    expect(list.allNoDays).toBe(7);
+    expect(list.defaultAllNoDays).toBe(7);
     expect(list.defaults).toEqual(D9);
     expect(list.canEdit).toBe(true);
   });
 
   it('leaves usage out for users who may not edit', async () => {
     const list = await PlanCheckListService.get(viewer);
-    expect(Object.keys(list)).toEqual(['items', 'version', 'updatedBy', 'updatedAt', 'defaults', 'canEdit']);
+    expect(Object.keys(list)).toEqual(['items', 'allNoDays', 'defaultAllNoDays', 'version', 'updatedBy', 'updatedAt', 'defaults', 'canEdit']);
     expect(list.canEdit).toBe(false);
     expect(list.items).toEqual(D9);
   });
@@ -455,6 +457,32 @@ describe('legacy v1 system default upgrade', () => {
     );
     const custom = await PlanCheckListService.get(admin);
     expect(custom.items).toEqual(legacy);
+    expect(custom.allNoDays).toBe(7);
     expect(custom.version).toBe(2);
+  });
+});
+
+describe('Rule 02 All-Criteria-No Start & End days', () => {
+  it('validates allNoDays (0..365 whole numbers), saves it, and preserves stored allNoDays when omitted', async () => {
+    await PlanCheckListService.get(admin);
+    const badMsg = 'All Criteria No (Start & End days) must be a whole number from 0 to 365.';
+    for (const bad of [-1, 366, 7.5, '7', null, true]) {
+      const error = await rejection(PlanCheckListService.save(admin, { items: D9, allNoDays: bad, version: 1 }));
+      expect(error.statusCode).toBe(400);
+      expect(error.toJSON()).toEqual({ code: 'INVALID', message: badMsg });
+    }
+
+    const updated = await PlanCheckListService.save(admin, { items: D9, allNoDays: 10, version: 1 });
+    expect(updated.allNoDays).toBe(10);
+    expect(updated.version).toBe(2);
+
+    // Omitting allNoDays keeps stored 10 cleanly
+    const kept = await PlanCheckListService.save(admin, { items: D9, version: 2 });
+    expect(kept.allNoDays).toBe(10);
+    expect(kept.version).toBe(3);
+
+    // Zero is allowed
+    const zeroed = await PlanCheckListService.save(admin, { items: D9, allNoDays: 0, version: 3 });
+    expect(zeroed.allNoDays).toBe(0);
   });
 });

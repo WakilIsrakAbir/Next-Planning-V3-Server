@@ -211,6 +211,7 @@ export class PlanGuideService {
           yesIds: validYes,
           checks: list.items,
           tier,
+          allNoDays: list.allNoDays,
         });
         return {
           colorKey: row.colorKey,
@@ -240,6 +241,7 @@ export class PlanGuideService {
         checks: checksSnapshot(list.items, unionYes, stored?.checks || []),
         tna: tnaSnapshot(order),
         checklistVersion: list.version,
+        allNoDays: list.allNoDays,
         updatedBy: user?.username || '',
       };
     } else {
@@ -257,6 +259,7 @@ export class PlanGuideService {
         checks: checksSnapshot(list.items, yesIds, stored?.checks || []),
         tna: tnaSnapshot(order),
         checklistVersion: list.version,
+        allNoDays: list.allNoDays,
         updatedBy: user?.username || '',
       };
     }

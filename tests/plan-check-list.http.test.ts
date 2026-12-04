@@ -66,7 +66,9 @@ describe('GET /api/plan-check-list', () => {
     expect((await get(tokens.approver)).body.canEdit).toBe(false);
 
     const admin = await get(tokens.admin);
-    expect(Object.keys(admin.body)).toEqual(['items', 'version', 'updatedBy', 'updatedAt', 'defaults', 'canEdit', 'usage']);
+    expect(Object.keys(admin.body)).toEqual(['items', 'allNoDays', 'defaultAllNoDays', 'version', 'updatedBy', 'updatedAt', 'defaults', 'canEdit', 'usage']);
+    expect(admin.body.allNoDays).toBe(7);
+    expect(admin.body.defaultAllNoDays).toBe(7);
     expect(admin.body.canEdit).toBe(true);
     expect(admin.body.usage.cpb).toBe(1);
     expect(admin.body.usage.heatset).toBe(0);
@@ -114,10 +116,12 @@ describe('PUT /api/plan-check-list', () => {
     expect(first.body.canEdit).toBe(true);
     expect(first.body.usage).toBeDefined();
 
-    const second = await put(tokens.admin, { items: first.body.items.slice(0, 2), version: 2 });
+    const second = await put(tokens.admin, { items: first.body.items.slice(0, 2), allNoDays: 10, version: 2 });
     expect(second.status).toBe(200);
     expect(second.body.version).toBe(3);
+    expect(second.body.allNoDays).toBe(10);
     expect((await get(tokens.viewer)).body.items).toHaveLength(2);
+    expect((await get(tokens.viewer)).body.allNoDays).toBe(10);
   });
 
   it('answers 400 {code: INVALID, message} naming the row', async () => {
@@ -126,6 +130,10 @@ describe('PUT /api/plan-check-list', () => {
     expect(await put(tokens.admin, { items: bad, version: 1 })).toEqual({
       status: 400,
       body: { code: 'INVALID', message: 'Row 3 (CPB): Start days must be a whole number from 0 to 365.' },
+    });
+    expect(await put(tokens.admin, { items, allNoDays: 10.5, version: 1 })).toEqual({
+      status: 400,
+      body: { code: 'INVALID', message: 'All Criteria No (Start & End days) must be a whole number from 0 to 365.' },
     });
   });
 
