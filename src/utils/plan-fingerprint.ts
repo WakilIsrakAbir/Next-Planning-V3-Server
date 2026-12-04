@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 
 /** The plan departments, in pipeline order. Each has `<dept>` rows and `<dept>Status` in the order's OrderDate. */
-export const PLAN_DEPTS = ['yd', 'knitting', 'dyeing', 'finishing', 'delivery'] as const;
+export const PLAN_DEPTS = ['knitting', 'yd', 'dyeing', 'finishing', 'delivery'] as const;
 export type PlanDept = (typeof PLAN_DEPTS)[number];
 
 /** The plan fields of a saved row, which the order page edits. */

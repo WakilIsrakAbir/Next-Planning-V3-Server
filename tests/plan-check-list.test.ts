@@ -485,4 +485,27 @@ describe('Rule 02 All-Criteria-No Start & End days', () => {
     const zeroed = await PlanCheckListService.save(admin, { items: D9, allNoDays: 0, version: 3 });
     expect(zeroed.allNoDays).toBe(0);
   });
+
+  it('backfills default allNoDays onto pre-Rule-02 documents without altering version, criteria, or updatedAt', async () => {
+    const legacyUpdatedAt = new Date('2026-12-03T15:44:00.000Z');
+    await rawCollection('planningsettings').insertOne({
+      _id: 'planCheckList' as any,
+      value: D9,
+      version: 1,
+      updatedBy: 'system',
+      createdAt: legacyUpdatedAt,
+      updatedAt: legacyUpdatedAt,
+    });
+
+    const loaded = await PlanCheckListService.get(viewer);
+    expect(loaded.allNoDays).toBe(7);
+    expect(loaded.version).toBe(1);
+    expect(loaded.updatedBy).toBe('system');
+    expect(loaded.updatedAt!.getTime()).toBe(legacyUpdatedAt.getTime());
+
+    const stored = await storedDoc();
+    expect(stored!.allNoDays).toBe(7);
+    expect(stored!.version).toBe(1);
+    expect(stored!.updatedAt.getTime()).toBe(legacyUpdatedAt.getTime());
+  });
 });

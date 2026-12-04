@@ -6,6 +6,8 @@ import { StatusEngineService } from './status-engine.service.js';
 import { escapeRegex } from '../utils/sanitize.js';
 import { PLAN_DEPTS, PlanDept, fingerprintAllDepts } from '../utils/plan-fingerprint.js';
 import { clearBuyersCache } from '../middleware/buyer-filter.middleware.js';
+import { HttpError } from '../utils/http-error.js';
+import { validatePlanSequenceForSave } from '../utils/plan-sequence-validation.js';
 
 export interface IPaginatedOrdersResult {
   orders: any[];
@@ -599,6 +601,41 @@ export class OrderService {
     actualData?: any;
   }): Promise<IOrderDate> {
     const { orderNo, department, fabricItems, orderStatus, completedDate, actualData } = payload;
+
+    if (
+      !actualData &&
+      PLAN_DEPTS.includes(department as PlanDept) &&
+      Array.isArray(fabricItems) &&
+      fabricItems.length > 0 &&
+      fabricItems.every((it) => it && typeof it === 'object' && !Array.isArray(it))
+    ) {
+      const [order, storedPlanData, guide] = await Promise.all([
+        Order.findOne(
+          { orderNo },
+          {
+            orderNo: 1,
+            ydItems: 1,
+            knittingItems: 1,
+            dyeingItems: 1,
+            finishingItems: 1,
+            deliveryItems: 1,
+            finalConfirmation: 1,
+          }
+        ).lean(),
+        OrderDate.findOne({ orderNo }).lean(),
+        OrderPlanGuide.findById(orderNo).lean(),
+      ]);
+      if (order) {
+        const seqError = validatePlanSequenceForSave({
+          orderNo,
+          order,
+          storedPlanData,
+          guide,
+          incomingPlans: [{ department, fabricItems }],
+        });
+        if (seqError) throw new HttpError(400, seqError, 'INVALID');
+      }
+    }
 
     // A Plan vs Actual (Tracking) save sends actualData, which is stored in place of the rows.
     const updateObj = OrderService.buildDeptSet(

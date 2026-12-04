@@ -1,7 +1,9 @@
 import { z } from 'zod';
 import { Order } from '../models/Order.model.js';
 import { OrderDate } from '../models/OrderDate.model.js';
+import { OrderPlanGuide } from '../models/OrderPlanGuide.model.js';
 import { HttpError } from '../utils/http-error.js';
+import { validatePlanSequenceForSave } from '../utils/plan-sequence-validation.js';
 import {
   PLAN_DEPTS,
   PlanDept,
@@ -268,8 +270,36 @@ export class PlanSaveService {
   static async savePlans(body: unknown): Promise<SavePlansResult> {
     const { orderNo, plans, base = {} } = parseBody(body);
 
-    if (!(await Order.exists({ orderNo }))) {
+    const [order, storedPlanData, guide] = await Promise.all([
+      Order.findOne(
+        { orderNo },
+        {
+          orderNo: 1,
+          ydItems: 1,
+          knittingItems: 1,
+          dyeingItems: 1,
+          finishingItems: 1,
+          deliveryItems: 1,
+          finalConfirmation: 1,
+        }
+      ).lean(),
+      OrderDate.findOne({ orderNo }).lean(),
+      OrderPlanGuide.findById(orderNo).lean(),
+    ]);
+
+    if (!order) {
       throw new HttpError(404, `Order "${orderNo}" not found.`);
+    }
+
+    const seqError = validatePlanSequenceForSave({
+      orderNo,
+      order,
+      storedPlanData,
+      guide,
+      incomingPlans: plans.map((p) => ({ department: p.department, fabricItems: p.fabricItems as Record<string, any>[] })),
+    });
+    if (seqError) {
+      throw invalid(seqError);
     }
 
     // One $set for every department of the request.

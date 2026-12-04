@@ -53,7 +53,7 @@ src/
   middleware/           Auth (JWT), roles, buyer filter, Batch access, rate limits
   models/               Mongoose schemas
   utils/                Pure helpers (dates, normalising, item matching, Batch rules, HttpError, plan fingerprints,
-                        Planning Guide dates)
+                        Planning Guide dates, Departmental Planning Sequence validation)
   types/                Express request augmentation
   scripts/              CLI scripts (npm run seed)
 tests/                  Vitest tests (npm test); outside src, so build and lint never compile them
@@ -82,8 +82,9 @@ All routes are under `/api` and, except login, need `Authorization: Bearer <toke
 - `GET /api/orders/:orderNo` also returns `fingerprints` (one per department), `deptFlags` (`{ inLatestFile, hasItems }` per
   department) and `guide` (the saved Check Point & Auto Plan Guide, or `null`). `?fresh=1` skips reading the 60 s details cache.
 - `POST /api/orders/save-plans` with `{ orderNo, plans: [{ department, fabricItems, orderStatus?, completedDate? }], base? }`
-  (`src/services/plan-save.service.ts`): saves 1 to 5 departments of one order in one `OrderDate` write, each stored as
-  `save-dates` stores it, and sets their plan statuses. `base` holds the fingerprints the page read; a department changed by
+  (`src/services/plan-save.service.ts`): saves 1 to 5 departments of one order in one `OrderDate` write, validating Departmental
+  Planning Sequence & Common Validation Rules (`src/utils/plan-sequence-validation.ts`: Rules 2.1–2.4 across `knitting -> yd -> dyeing -> deliveryFloor -> deliveryLock`,
+  400 `INVALID`; also enforced on `save-dates`), each stored as `save-dates` stores it, and sets their plan statuses. `base` holds the fingerprints the page read; a department changed by
   someone else since is refused with 409 `{ code: 'CONFLICT', message, departments }` and nothing is written. Other errors:
   400 `{ code: 'INVALID', message }`, 404, 500. Answer: `{ message, planData, planStatuses, statusSynced, fingerprints }`.
   No role check, like `save-dates`, which stays unchanged for the old app and the Tracking pages.
@@ -93,7 +94,7 @@ All routes are under `/api` and, except login, need `Authorization: Bearer <toke
   `QtySetupService`, and `PlanCheckListService` (excluding `Peach/Brush` from Dyeing lead and applying it to Delivery Floor/Lock only;
   using `allNoDays` for Dyeing Start & End when all Dyeing checkpoints are No, default 7/7). Never changes plan rows, T&A fields or statuses.
 - `GET /api/plan-check-list` and `GET /api/qty-setup`: every signed-in user, never 403, `Cache-Control: no-store`; the first read creates
-  defaults. `PUT` requires Admin or `menus.dataManagement.planCheckList === true`, otherwise 403 `{ code: 'PERMISSION' }`;
+  defaults (and backfills `allNoDays: 7` onto pre-Rule-02 documents without altering `version`, criteria, or `updatedAt`). `PUT` requires Admin or `menus.dataManagement.planCheckList === true`, otherwise 403 `{ code: 'PERMISSION' }`;
   400 `INVALID` names the row; 409 `CONFLICT` when the version changed.
 
 Bodies, rules and status codes in detail: `docs/routing.md` (sections 3.2b, 3.3 and 3.3a) in the workspace folder.
@@ -106,8 +107,9 @@ Bodies, rules and status codes in detail: `docs/routing.md` (sections 3.2b, 3.3 
 - They need the **local test MongoDB** at `mongodb://127.0.0.1:27099`, never the live database. Each test file that uses it
   creates its own `v3t_*` database and drops it at the end; `tests/helpers/local-mongo.ts` refuses any other server.
   `tests/setup.ts` sets test values for `MONGO_URI` and `JWT_SECRET`, so the `.env` values are not used.
+- **Sequence validation tests** (`tests/plan-sequence-validation.test.ts`, `tests/save-plans.http.test.ts`, `tests/plan-save.test.ts`): verify Rules 2.1–2.4 (date ordering, non-YD YD-skip, Admin non-exemption, forward `Pending`/`Tentative` blocks, and backward date/Plan Type modification locks) across `save-plans` and `save-dates`.
 - **Golden tests** (`tests/golden/`) run `save-dates` and the order details read on real orders and compare the result with
-  recordings made before the `save-plans` change. The orders are copied, read only, from `abir_test` (a restored copy of the
+  recordings audited for intentional Yarn Date / Same-Dept / Departmental Planning Sequence validation rules (`save-dates.golden.json`). The orders are copied, read only, from `abir_test` (a restored copy of the
   live database on the local test server). Fixtures and recordings live in `tests/golden/local/`, which is gitignored because
   it holds real data. Without them and without `abir_test` the golden tests are skipped. A missing recording fails the test
   unless `GOLDEN_RECORD=1` is set, which records the current behaviour (`GOLDEN_RECORD=1 npx vitest run tests/golden`).

@@ -84,11 +84,21 @@ describe('POST /api/orders/save-plans', () => {
 
   it('answers 409 {code: CONFLICT, message, departments}', async () => {
     await insertOrder('V3T-H3');
+    await post('/api/orders/save-dates', { orderNo: 'V3T-H3', department: 'knitting', fabricItems: planRows('V3T-H3', 'knitting', 2), orderStatus: 'On Process' });
+    await post('/api/orders/save-dates', { orderNo: 'V3T-H3', department: 'dyeing', fabricItems: planRows('V3T-H3', 'dyeing', 2), orderStatus: 'On Process' });
     const detail = await get('/api/orders/V3T-H3');
-    await post('/api/orders/save-dates', { orderNo: 'V3T-H3', department: 'delivery', fabricItems: planRows('V3T-H3', 'delivery', 1), orderStatus: 'On Process' });
+    const deliv = (pt: string) =>
+      planRows('V3T-H3', 'delivery', pt === 'Confirm' ? 1 : 2, pt, {
+        floorStartDate: '2026-12-02',
+        floorEndDate: '2026-12-15',
+        floorPlanType: pt,
+        startDate: '2026-12-03',
+        endDate: '2026-12-16',
+      });
+    await post('/api/orders/save-dates', { orderNo: 'V3T-H3', department: 'delivery', fabricItems: deliv('Confirm'), orderStatus: 'On Process' });
     const res = await post('/api/orders/save-plans', {
       orderNo: 'V3T-H3',
-      plans: [{ department: 'delivery', fabricItems: planRows('V3T-H3', 'delivery', 2, 'Tentative') }],
+      plans: [{ department: 'delivery', fabricItems: deliv('Tentative') }],
       base: { delivery: detail.body.fingerprints.delivery },
     });
     expect(res).toEqual({
@@ -98,7 +108,7 @@ describe('POST /api/orders/save-plans', () => {
     // "Save mine anyway": the same request without base.
     const anyway = await post('/api/orders/save-plans', {
       orderNo: 'V3T-H3',
-      plans: [{ department: 'delivery', fabricItems: planRows('V3T-H3', 'delivery', 2, 'Tentative') }],
+      plans: [{ department: 'delivery', fabricItems: deliv('Tentative') }],
     });
     expect(anyway.status).toBe(200);
     expect(anyway.body.planData.delivery).toHaveLength(2);
@@ -106,12 +116,14 @@ describe('POST /api/orders/save-plans', () => {
 
   it('answers 500 {message} on an unexpected error', async () => {
     await insertOrder('V3T-H4');
-    const exists = vi.spyOn(Order, 'exists').mockRejectedValueOnce(new Error('simulated database failure'));
+    const findOne = vi.spyOn(Order, 'findOne').mockImplementationOnce((() => ({
+      lean: () => Promise.reject(new Error('simulated database failure')),
+    })) as any);
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const res = await post('/api/orders/save-plans', { orderNo: 'V3T-H4', plans: [{ department: 'yd', fabricItems: [{ itemId: 'a' }] }] });
     expect(res).toEqual({ status: 500, body: { message: 'Server error while saving planning data.' } });
     expect(errors).toHaveBeenCalled();
-    exists.mockRestore();
+    findOne.mockRestore();
     errors.mockRestore();
   });
 

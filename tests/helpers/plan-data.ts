@@ -36,6 +36,7 @@ export function planRows(
     endDate: '2026-12-15',
     limitation: '',
     remarks: '',
+    ...(dept === 'knitting' ? { yarnDate: '2026-11-25' } : {}),
     ...(dept === 'delivery' ? { floorStartDate: '2026-12-03', floorEndDate: '2026-12-12', floorPlanType: 'Tentative' } : {}),
     ...(dept === 'yd' ? { yarnDate: '2026-11-25', barrierQty: '', workableQty: '' } : {}),
     ...(dept === 'dyeing' || dept === 'finishing' ? { unit: 'Unit-1', processName: 'Normal Wash' } : {}),

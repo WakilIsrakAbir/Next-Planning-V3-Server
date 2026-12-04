@@ -43,7 +43,7 @@ const pageBase = async (orderNo: string) => fingerprintAllDepts(await leanPlan(o
 
 /** An order with saved Knitting (Confirm) and Dyeing (Tentative) plans, written by save-dates. */
 async function plannedOrder(orderNo: string): Promise<void> {
-  await insertOrder(orderNo, { yd: 1, knitting: 2, dyeing: 2, delivery: 2 });
+  await insertOrder(orderNo, { knitting: 2, dyeing: 2, delivery: 2 });
   await saveDates(orderNo, { department: 'knitting', fabricItems: planRows(orderNo, 'knitting', 2, 'Confirm'), orderStatus: 'On Process' });
   await saveDates(orderNo, { department: 'dyeing', fabricItems: planRows(orderNo, 'dyeing', 2, 'Tentative'), orderStatus: 'On Process' });
 }
@@ -114,7 +114,11 @@ describe('one department: the same documents as save-dates', () => {
     {
       name: 'first Delivery save on an existing OrderDate, with base',
       setup: plannedOrder,
-      plan: (o) => ({ department: 'delivery', fabricItems: planRows(o, 'delivery', 2, 'Tentative'), orderStatus: 'On Process' }),
+      plan: (o) => ({
+        department: 'delivery',
+        fabricItems: planRows(o, 'delivery', 2, 'Tentative', { floorStartDate: '2026-12-03', floorEndDate: '2026-12-16', startDate: '2026-12-04', endDate: '2026-12-17' }),
+        orderStatus: 'On Process',
+      }),
       base: 'page',
     },
     {
@@ -131,14 +135,22 @@ describe('one department: the same documents as save-dates', () => {
     },
     {
       name: 'empty Order Status (not written, as in save-dates)',
-      setup: plannedOrder,
+      setup: async (o) => {
+        await insertOrder(o, { knitting: 2, dyeing: 2 });
+        await saveDates(o, { department: 'knitting', fabricItems: planRows(o, 'knitting', 2, 'Confirm'), orderStatus: 'On Process' });
+      },
       plan: (o) => ({ department: 'knitting', fabricItems: planRows(o, 'knitting', 2, ''), orderStatus: '' }),
       base: 'none',
     },
     {
       name: 'YD with barrier and workable quantities, with base',
-      setup: plannedOrder,
-      plan: (o) => ({ department: 'yd', fabricItems: planRows(o, 'yd', 1, 'Confirm', { barrierQty: '10', workableQty: '90' }), orderStatus: 'On Process' }),
+      setup: async (o) => {
+        await insertOrder(o, { yd: 1, knitting: 2, dyeing: 2 });
+        await saveDates(o, { department: 'knitting', fabricItems: planRows(o, 'knitting', 2, 'Confirm'), orderStatus: 'On Process' });
+        await saveDates(o, { department: 'yd', fabricItems: planRows(o, 'yd', 1, 'Tentative', { startDate: '2026-12-02' }), orderStatus: 'On Process' });
+        await saveDates(o, { department: 'dyeing', fabricItems: planRows(o, 'dyeing', 2, 'Tentative', { startDate: '2026-12-02' }), orderStatus: 'On Process' });
+      },
+      plan: (o) => ({ department: 'yd', fabricItems: planRows(o, 'yd', 1, 'Confirm', { startDate: '2026-12-02', barrierQty: '10', workableQty: '90' }), orderStatus: 'On Process' }),
       base: 'page',
     },
     {
@@ -201,7 +213,7 @@ describe('several departments in one save', () => {
     const plans: Plan[] = [
       { department: 'knitting', fabricItems: planRows(orderNo, 'knitting', 2, 'Confirm'), orderStatus: 'On Process' },
       { department: 'dyeing', fabricItems: planRows(orderNo, 'dyeing', 2, 'Tentative'), orderStatus: 'On Process' },
-      { department: 'delivery', fabricItems: planRows(orderNo, 'delivery', 2, ''), orderStatus: 'Pending' },
+      { department: 'delivery', fabricItems: planRows(orderNo, 'delivery', 2, '', { floorStartDate: '', floorEndDate: '', floorPlanType: '', startDate: '', endDate: '' }), orderStatus: 'Pending' },
     ];
     await plannedOrder(orderNo);
     for (const plan of plans) await saveDates(orderNo, plan);
@@ -241,7 +253,7 @@ describe('several departments in one save', () => {
     const statusWrites = vi.spyOn(Order, 'updateOne');
     await expect(
       savePlans(orderNo, [
-        { department: 'knitting', fabricItems: planRows(orderNo, 'knitting', 2, 'Tentative'), orderStatus: 'Completed' },
+        { department: 'knitting', fabricItems: planRows(orderNo, 'knitting', 2, 'Confirm', { remarks: 'unsaved' }), orderStatus: 'Completed' },
         { department: 'dyeing', fabricItems: planRows(orderNo, 'dyeing', 2, 'Confirm'), orderStatus: 'Confirm' },
       ])
     ).rejects.toThrow('simulated database failure');
@@ -356,8 +368,8 @@ describe('409 CONFLICT (base fingerprints)', () => {
     const orderNo = 'V3T-CONFLICT-2';
     await plannedOrder(orderNo);
     const base = await pageBase(orderNo);
-    await saveDates(orderNo, { department: 'dyeing', fabricItems: planRows(orderNo, 'dyeing', 2, 'Confirm'), orderStatus: 'Confirm' });
-    await saveDates(orderNo, { department: 'knitting', fabricItems: planRows(orderNo, 'knitting', 2, 'Tentative'), orderStatus: 'Confirm' });
+    await saveDates(orderNo, { department: 'dyeing', fabricItems: planRows(orderNo, 'dyeing', 2, 'Tentative', { remarks: 'their dyeing' }), orderStatus: 'Tentative' });
+    await saveDates(orderNo, { department: 'knitting', fabricItems: planRows(orderNo, 'knitting', 2, 'Tentative', { remarks: 'their knitting' }), orderStatus: 'Confirm' });
     const error = await saveError(
       wire({
         orderNo,
@@ -468,23 +480,23 @@ describe('concurrent saves', () => {
 
   it('two racing first saves of different departments both succeed, in ONE document', async () => {
     const orderNo = 'V3T-RACE-4';
-    await insertOrder(orderNo);
+    await insertOrder(orderNo, { knitting: 2, finishing: 2 });
     expect((await OrderDate.collection.indexes()).some((i) => i.unique && i.key.orderNo === 1)).toBe(true);
     const creates = holdCreates(2);
     const knitting = planRows(orderNo, 'knitting', 2, 'Confirm');
-    const dyeing = planRows(orderNo, 'dyeing', 2, 'Tentative');
+    const finishing = planRows(orderNo, 'finishing', 2, 'Tentative');
     const [a, b] = await Promise.all([
       savePlans(orderNo, [{ department: 'knitting', fabricItems: knitting, orderStatus: 'On Process' }], { knitting: UNSAVED_FINGERPRINT }),
-      savePlans(orderNo, [{ department: 'dyeing', fabricItems: dyeing, orderStatus: 'On Process' }], { dyeing: UNSAVED_FINGERPRINT }),
+      savePlans(orderNo, [{ department: 'finishing', fabricItems: finishing, orderStatus: 'On Process' }], { finishing: UNSAVED_FINGERPRINT }),
     ]);
     expect(creates).toHaveBeenCalledTimes(2); // both tried to create; one got the duplicate-key error and updated instead
     expect(await rawCollection('orderdates').countDocuments({ orderNo })).toBe(1);
     const stored = (await leanPlan(orderNo))!;
     expect(stored.knitting).toEqual(knitting);
-    expect(stored.dyeing).toEqual(dyeing);
-    expect([a.planStatuses, b.planStatuses]).toEqual([{ knitting: 'Confirm' }, { dyeing: 'Tentative' }]);
+    expect(stored.finishing).toEqual(finishing);
+    expect([a.planStatuses, b.planStatuses]).toEqual([{ knitting: 'Confirm' }, { finishing: 'Tentative' }]);
     const order = (await leanOrder(orderNo))!;
-    expect([order.knittingPlanStatus, order.dyeingPlanStatus]).toEqual(['Confirm', 'Tentative']);
+    expect([order.knittingPlanStatus, order.finishingPlanStatus]).toEqual(['Confirm', 'Tentative']);
   });
 
   it('two racing first saves of the same department: one wins, the other gets 409', async () => {
@@ -511,10 +523,10 @@ describe('concurrent saves', () => {
     const orderNo = 'V3T-RACE-6';
     await insertOrder(orderNo);
     holdCreates(2);
-    const rows = planRows(orderNo, 'delivery', 2, 'Confirm');
-    const request = () => savePlans(orderNo, [{ department: 'delivery', fabricItems: rows, orderStatus: 'On Process' }], { delivery: UNSAVED_FINGERPRINT });
+    const rows = planRows(orderNo, 'knitting', 2, 'Confirm');
+    const request = () => savePlans(orderNo, [{ department: 'knitting', fabricItems: rows, orderStatus: 'On Process' }], { knitting: UNSAVED_FINGERPRINT });
     const [a, b] = await Promise.all([request(), request()]);
-    expect(a.fingerprints.delivery).toBe(b.fingerprints.delivery);
+    expect(a.fingerprints.knitting).toBe(b.fingerprints.knitting);
     expect(await rawCollection('orderdates').countDocuments({ orderNo })).toBe(1);
   });
 
@@ -522,10 +534,11 @@ describe('concurrent saves', () => {
     const orderNo = 'V3T-RACE-7';
     await insertOrder(orderNo, { yd: 1, knitting: 1, dyeing: 1, delivery: 1 });
     const depts: Dept[] = ['yd', 'knitting', 'dyeing', 'finishing', 'delivery'];
-    await Promise.all(depts.map((d) => savePlans(orderNo, [{ department: d, fabricItems: planRows(orderNo, d, 1, 'Confirm'), orderStatus: 'On Process' }])));
+    const pendingRows = (d: Dept) => planRows(orderNo, d, 1, '', { startDate: '', endDate: '', ...(d === 'delivery' ? { floorStartDate: '', floorEndDate: '', floorPlanType: '' } : {}) });
+    await Promise.all(depts.map((d) => savePlans(orderNo, [{ department: d, fabricItems: pendingRows(d), orderStatus: 'Pending' }])));
     expect(await rawCollection('orderdates').countDocuments({ orderNo })).toBe(1);
     const stored = (await leanPlan(orderNo))!;
-    for (const d of depts) expect(stored[d], d).toEqual(planRows(orderNo, d, 1, 'Confirm'));
+    for (const d of depts) expect(stored[d], d).toEqual(pendingRows(d));
   });
 
   it('a page opened before the first save of the order can still save another department', async () => {
@@ -550,10 +563,10 @@ describe('concurrent saves', () => {
   it('works on an old OrderDate without timestamps or YD fields', async () => {
     const orderNo = 'V3T-RACE-9';
     await insertOrder(orderNo);
-    await rawCollection('orderdates').insertOne({ orderNo, knitting: planRows(orderNo, 'knitting', 1), knittingStatus: 'On Process', dyeing: [], dyeingStatus: 'On Process' });
+    await rawCollection('orderdates').insertOne({ orderNo, knitting: planRows(orderNo, 'knitting', 2), knittingStatus: 'On Process', dyeing: [], dyeingStatus: 'On Process' });
     const base = await pageBase(orderNo);
     expect(base.yd).toBe(UNSAVED_FINGERPRINT);
-    const yd = planRows(orderNo, 'yd', 1, 'Confirm');
+    const yd = planRows(orderNo, 'yd', 1, 'Confirm', { startDate: '2026-12-02' });
     const result = await savePlans(orderNo, [{ department: 'yd', fabricItems: yd, orderStatus: 'On Process' }], { yd: base.yd, knitting: base.knitting });
     expect(result.planData!.yd).toEqual(yd);
     expect(result.planData!.updatedAt).toBeInstanceOf(Date);
@@ -567,7 +580,11 @@ describe('sending the same request again', () => {
     const base = await pageBase(orderNo);
     const plans: Plan[] = [
       { department: 'knitting', fabricItems: planRows(orderNo, 'knitting', 2, 'Tentative'), orderStatus: 'Tentative' },
-      { department: 'delivery', fabricItems: planRows(orderNo, 'delivery', 2, 'Confirm'), orderStatus: 'On Process' },
+      {
+        department: 'delivery',
+        fabricItems: planRows(orderNo, 'delivery', 2, 'Tentative', { floorStartDate: '2026-12-03', floorEndDate: '2026-12-16', startDate: '2026-12-04', endDate: '2026-12-17' }),
+        orderStatus: 'On Process',
+      },
     ];
     const first = await savePlans(orderNo, plans, base);
     expect(first.fingerprints.knitting).not.toBe(base.knitting);
@@ -668,7 +685,11 @@ describe('response', () => {
     const orderNo = 'V3T-RESPONSE-4';
     await plannedOrder(orderNo);
     const result = await savePlans(orderNo, [
-      { department: 'delivery', fabricItems: planRows(orderNo, 'delivery', 2, '', { floorPlanType: 'Confirm' }), orderStatus: 'On Process' },
+      {
+        department: 'delivery',
+        fabricItems: planRows(orderNo, 'delivery', 2, '', { floorStartDate: '2026-12-03', floorEndDate: '2026-12-15', floorPlanType: 'Tentative', startDate: '', endDate: '' }),
+        orderStatus: 'On Process',
+      },
     ]);
     expect(result.planStatuses).toEqual({ delivery: 'Pending' });
   });
@@ -678,7 +699,12 @@ describe('fingerprints', () => {
   it('are stable across reads and match the save response', async () => {
     const orderNo = 'V3T-FP-1';
     await plannedOrder(orderNo);
-    const saved = await savePlans(orderNo, [{ department: 'delivery', fabricItems: planRows(orderNo, 'delivery', 2, 'Confirm') }]);
+    const saved = await savePlans(orderNo, [
+      {
+        department: 'delivery',
+        fabricItems: planRows(orderNo, 'delivery', 2, 'Tentative', { floorStartDate: '2026-12-03', floorEndDate: '2026-12-16', startDate: '2026-12-04', endDate: '2026-12-17' }),
+      },
+    ]);
     const first = await OrderService.getOrderDetails(orderNo, 'delivery', { fresh: true });
     const second = await OrderService.getOrderDetails(orderNo, 'knitting', { fresh: true });
     OrderService.clearReportCache();

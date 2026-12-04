@@ -117,6 +117,10 @@ export class OrderController {
         data: record,
       });
     } catch (err: any) {
+      if (err instanceof HttpError) {
+        res.status(err.statusCode).json(err.toJSON());
+        return;
+      }
       res.status(500).json({ message: err.message || 'Server error while saving planning data.' });
     }
   }

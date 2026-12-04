@@ -188,6 +188,15 @@ export class PlanCheckListService {
         ).lean();
         if (synced) return synced;
       }
+      // Persist default All-No days onto pre-Rule-02 docs without altering version, criteria, or updatedAt.
+      if (existing.allNoDays === undefined || existing.allNoDays === null) {
+        const backfilled = await PlanningSetting.findOneAndUpdate(
+          { _id: PLAN_CHECK_LIST_ID, $or: [{ allNoDays: { $exists: false } }, { allNoDays: null }] },
+          { $set: { allNoDays: DEFAULT_ALL_NO_DAYS } },
+          { returnDocument: 'after', timestamps: false }
+        ).lean();
+        if (backfilled) return backfilled;
+      }
       return existing;
     }
     await PlanCheckListService.ensure();
