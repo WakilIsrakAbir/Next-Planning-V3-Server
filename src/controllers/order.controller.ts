@@ -171,6 +171,10 @@ export class OrderController {
         startMax = '',
         endMin = '',
         endMax = '',
+        criteria = '',
+        planMin = '',
+        planMax = '',
+        view = '',
       } = req.query;
 
       const result = await OrderService.getTrackingData({
@@ -186,6 +190,10 @@ export class OrderController {
         startMax: String(startMax),
         endMin: String(endMin),
         endMax: String(endMax),
+        criteria: String(criteria),
+        planMin: String(planMin),
+        planMax: String(planMax),
+        view: String(view),
         allowedRawBuyers: req.allowedRawBuyers,
       });
 
@@ -247,6 +255,10 @@ export class OrderController {
         buyer: req.query.buyer ? String(req.query.buyer) : undefined,
         search: req.query.search ? String(req.query.search) : undefined,
         status,
+        criteria: req.query.criteria ? String(req.query.criteria) : undefined,
+        planMin: req.query.planMin ? String(req.query.planMin) : undefined,
+        planMax: req.query.planMax ? String(req.query.planMax) : undefined,
+        format: req.query.format ? String(req.query.format) : undefined,
       });
       res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
       res.setHeader('Content-Disposition', `attachment; filename="${dept}-${status}-tracking-${Date.now()}.xlsx"`);

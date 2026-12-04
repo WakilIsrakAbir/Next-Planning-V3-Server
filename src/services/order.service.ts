@@ -8,6 +8,14 @@ import { PLAN_DEPTS, PlanDept, fingerprintAllDepts } from '../utils/plan-fingerp
 import { clearBuyersCache } from '../middleware/buyer-filter.middleware.js';
 import { HttpError } from '../utils/http-error.js';
 import { validatePlanSequenceForSave } from '../utils/plan-sequence-validation.js';
+import {
+  type TrackingCriteria,
+  extractTrackingPlanDates,
+  matchesDateBounds,
+  normalizeTrackingDept,
+  parseTrackingCriteria,
+  resolveActualMilestoneFields,
+} from '../utils/tracking-criteria.js';
 
 export interface IPaginatedOrdersResult {
   orders: any[];
@@ -792,6 +800,10 @@ export class OrderService {
     startMax?: string;
     endMin?: string;
     endMax?: string;
+    criteria?: string;
+    planMin?: string;
+    planMax?: string;
+    view?: string;
     allowedRawBuyers?: string[];
   }): Promise<{
     planDocs: any[];
@@ -816,6 +828,10 @@ export class OrderService {
       startMax = '',
       endMin = '',
       endMax = '',
+      criteria = '',
+      planMin = '',
+      planMax = '',
+      view = '',
       allowedRawBuyers,
     } = params;
 
@@ -824,9 +840,10 @@ export class OrderService {
     const noLimit = all === 'true' || limit === 0;
     const skip = noLimit ? 0 : (pageNum - 1) * limitNum;
 
-    const dbDept = dept === 'deliveryfloor' ? 'delivery' : dept;
+    const { deptKey, dbDept, actualField } = normalizeTrackingDept(dept);
     const statusField = `${dbDept}PlanStatus`;
-    const actualField = (dept === 'deliveryfloor' ? 'delivery' : dept) + 'Actual';
+    const isCriteriaView = view === 'criteria';
+    const selectedCriteria = parseTrackingCriteria(criteria);
 
     // 1. Get Confirmed orders from Order collection
     const orderFilter: Record<string, any> = { [statusField]: 'Confirm' };
@@ -870,6 +887,8 @@ export class OrderService {
       dyeEnd: 1,
       deliStart: 1,
       deliEnd: 1,
+      ydStart: 1,
+      ydEnd: 1,
     })
       .sort({ orderNo: -1 })
       .lean();
@@ -892,6 +911,10 @@ export class OrderService {
         { [`${actualField}.actualEnd`]: { $exists: true, $ne: '' } },
         { [`${actualField}.failReason`]: { $exists: true, $ne: '' } },
         { [`${actualField}.relatedDept`]: { $exists: true, $ne: '' } },
+        { [`${actualField}.startFailReason`]: { $exists: true, $ne: '' } },
+        { [`${actualField}.endFailReason`]: { $exists: true, $ne: '' } },
+        { [`${actualField}.startRelatedDept`]: { $exists: true, $ne: '' } },
+        { [`${actualField}.endRelatedDept`]: { $exists: true, $ne: '' } },
       ],
     };
 
@@ -942,10 +965,12 @@ export class OrderService {
       };
     }
 
-    // 4. Fetch lightweight plan tracking info
+    // 4. Fetch lightweight plan tracking info (preserve orderNo: -1 descending order)
     const planTrackingInfo: any[] =
       orderNos.length > 0
-        ? await OrderDate.find({ orderNo: { $in: orderNos } }, { orderNo: 1, [actualField]: 1 }).lean()
+        ? await OrderDate.find({ orderNo: { $in: orderNos } }, { orderNo: 1, [actualField]: 1 })
+            .sort({ orderNo: -1 })
+            .lean()
         : [];
 
     const planDocSet = new Set(planTrackingInfo.map((p) => p.orderNo));
@@ -962,6 +987,7 @@ export class OrderService {
         planDocSet.add(doc.orderNo);
       }
     });
+    planTrackingInfo.sort((a, b) => (a.orderNo > b.orderNo ? -1 : a.orderNo < b.orderNo ? 1 : 0));
 
     // 5. Filter by Pending / Complete status
     let filteredPlanInfo = planTrackingInfo;
@@ -975,8 +1001,10 @@ export class OrderService {
       });
     }
 
-    // Date range filtering
-    const hasDateFilter = startMin || startMax || endMin || endMax;
+    // Date range filtering + optional criteria-row expansion (`view === 'criteria'`)
+    const hasDateFilter = Boolean(startMin || startMax || endMin || endMax || planMin || planMax);
+    let expandedEntries: Array<{ plan: any; criteria?: TrackingCriteria }> = [];
+
     if (hasDateFilter && filteredPlanInfo.length > 0) {
       const filterOrderNos = filteredPlanInfo.map((p) => p.orderNo);
       const filterDocs = await OrderDate.find({ orderNo: { $in: filterOrderNos } }, { orderNo: 1, [dbDept]: 1 }).lean();
@@ -991,70 +1019,48 @@ export class OrderService {
           dyeEnd: 1,
           deliStart: 1,
           deliEnd: 1,
+          ydStart: 1,
+          ydEnd: 1,
         }
       ).lean();
 
+      const filterDocsMap: Record<string, any> = {};
+      filterDocs.forEach((d: any) => {
+        filterDocsMap[d.orderNo] = d;
+      });
       const filterOrdersMap: Record<string, any> = {};
       filterOrders.forEach((o) => {
         filterOrdersMap[o.orderNo] = o;
       });
 
-      filteredPlanInfo = filteredPlanInfo.filter((plan: any) => {
-        const doc = filterDocs.find((d: any) => d.orderNo === plan.orderNo) as any;
+      const legacyFiltered: any[] = [];
+      for (const plan of filteredPlanInfo) {
+        const doc = filterDocsMap[plan.orderNo];
         const orderInfo = filterOrdersMap[plan.orderNo] || {};
-        const rawItems = doc && doc[dbDept] && doc[dbDept].length > 0 ? doc[dbDept] : (orderInfo as any)[`${dbDept}Items`] || [];
+        const rawItems =
+          doc && doc[dbDept] && doc[dbDept].length > 0 ? doc[dbDept] : (orderInfo as any)[`${dbDept}Items`] || [];
+        const { planStart: pStart, planEnd: pEnd } = extractTrackingPlanDates(deptKey, rawItems, orderInfo);
 
-        let startDates: string[] = [];
-        let endDates: string[] = [];
+        if (!matchesDateBounds(pStart, startMin, startMax)) continue;
+        if (!matchesDateBounds(pEnd, endMin, endMax)) continue;
 
-        if (dept === 'deliveryfloor') {
-          const floorItems = rawItems.filter((item: any) => {
-            const type = item.floorPlanType || item['Delivery Plan Type (Floor)'] || '';
-            return type === 'Confirm' || type === 'Tentative';
-          });
-          startDates = floorItems.map((item: any) => item.floorStartDate || item['Delivery Plan Start (Floor)'] || '').filter(Boolean);
-          endDates = floorItems.map((item: any) => item.floorEndDate || item['Delivery Plan End (Floor)'] || '').filter(Boolean);
-        } else {
-          startDates = rawItems
-            .map((item: any) => item.startDate || item['Plan Start Date'] || item['Plan Start'] || item['Start Date'] || '')
-            .filter(Boolean);
-          endDates = rawItems
-            .map((item: any) => item.endDate || item['Plan End Date'] || item['Plan End'] || item['End Date'] || '')
-            .filter(Boolean);
-        }
-
-        if (startDates.length === 0 && endDates.length === 0) {
-          if (dept === 'knitting') {
-            if (orderInfo.knitStart) startDates = [orderInfo.knitStart];
-            if (orderInfo.knitEnd) endDates = [orderInfo.knitEnd];
-          } else if (dept === 'dyeing') {
-            if (orderInfo.dyeStart) startDates = [orderInfo.dyeStart];
-            if (orderInfo.dyeEnd) endDates = [orderInfo.dyeEnd];
-          } else if (dept === 'delivery' || dept === 'deliveryfloor') {
-            if (orderInfo.deliStart) startDates = [orderInfo.deliStart];
-            if (orderInfo.deliEnd) endDates = [orderInfo.deliEnd];
+        if (isCriteriaView) {
+          for (const crit of selectedCriteria) {
+            const pDate = crit === 'Start' ? pStart : pEnd;
+            if (!matchesDateBounds(pDate, planMin, planMax)) continue;
+            expandedEntries.push({ plan, criteria: crit });
           }
+        } else {
+          legacyFiltered.push(plan);
         }
-
-        startDates.sort();
-        endDates.sort();
-        const pStart = startDates.length > 0 ? startDates[0] : '';
-        const pEnd = endDates.length > 0 ? endDates[endDates.length - 1] : '';
-
-        if (startMin && pStart && new Date(pStart).setHours(0, 0, 0, 0) < new Date(startMin).setHours(0, 0, 0, 0)) return false;
-        if (startMin && !pStart) return false;
-
-        if (startMax && pStart && new Date(pStart).setHours(0, 0, 0, 0) > new Date(startMax).setHours(0, 0, 0, 0)) return false;
-        if (startMax && !pStart) return false;
-
-        if (endMin && pEnd && new Date(pEnd).setHours(0, 0, 0, 0) < new Date(endMin).setHours(0, 0, 0, 0)) return false;
-        if (endMin && !pEnd) return false;
-
-        if (endMax && pEnd && new Date(pEnd).setHours(0, 0, 0, 0) > new Date(endMax).setHours(0, 0, 0, 0)) return false;
-        if (endMax && !pEnd) return false;
-
-        return true;
-      });
+      }
+      if (!isCriteriaView) filteredPlanInfo = legacyFiltered;
+    } else if (isCriteriaView) {
+      for (const plan of filteredPlanInfo) {
+        for (const crit of selectedCriteria) {
+          expandedEntries.push({ plan, criteria: crit });
+        }
+      }
     }
 
     // 6. Build orderMap
@@ -1078,9 +1084,13 @@ export class OrderService {
     ].sort();
 
     // 8. Pagination
-    const totalFiltered = filteredPlanInfo.length;
-    const paginatedInfo = noLimit ? filteredPlanInfo : filteredPlanInfo.slice(skip, skip + limitNum);
-    const paginatedOrderNos = paginatedInfo.map((p) => p.orderNo);
+    const totalFiltered = isCriteriaView ? expandedEntries.length : filteredPlanInfo.length;
+    const paginatedEntries: Array<{ plan: any; criteria?: TrackingCriteria }> = isCriteriaView
+      ? noLimit
+        ? expandedEntries
+        : expandedEntries.slice(skip, skip + limitNum)
+      : (noLimit ? filteredPlanInfo : filteredPlanInfo.slice(skip, skip + limitNum)).map((plan) => ({ plan }));
+    const paginatedOrderNos = [...new Set(paginatedEntries.map((entry) => entry.plan.orderNo))];
 
     // 9. Fetch HEAVY plan data for paginated orderNos
     let paginatedDocs: any[] = [];
@@ -1092,7 +1102,7 @@ export class OrderService {
         [`${dbDept}CompletedDate`]: 1,
         [actualField]: 1,
       };
-      if (dept === 'dyeing' || dept === 'delivery' || dept === 'deliveryfloor') {
+      if (deptKey === 'dyeing' || deptKey === 'delivery' || deptKey === 'deliveryfloor') {
         projection.dyeing = 1;
       }
       paginatedDocs = await OrderDate.find({ orderNo: { $in: paginatedOrderNos } }, projection).lean();
@@ -1106,7 +1116,7 @@ export class OrderService {
     });
 
     const orderProjection: Record<string, any> = { orderNo: 1, [`${dbDept}Items`]: 1 };
-    if (dept === 'delivery' || dept === 'deliveryfloor') {
+    if (deptKey === 'delivery' || deptKey === 'deliveryfloor') {
       orderProjection.dyeingItems = 1;
     }
     const paginatedOrders = await Order.find({ orderNo: { $in: paginatedOrderNos } }, orderProjection).lean();
@@ -1114,14 +1124,14 @@ export class OrderService {
     const paginatedDyeingOrdersMap: Record<string, any> = {};
     paginatedOrders.forEach((o: any) => {
       paginatedOrdersMap[o.orderNo] = o[`${dbDept}Items`] || [];
-      if (dept === 'delivery' || dept === 'deliveryfloor') {
+      if (deptKey === 'delivery' || deptKey === 'deliveryfloor') {
         paginatedDyeingOrdersMap[o.orderNo] = o.dyeingItems || [];
       }
     });
 
     paginatedDocs.forEach((doc) => {
       doc.uploadedItems = paginatedOrdersMap[doc.orderNo] || [];
-      if (dept === 'delivery' || dept === 'deliveryfloor') {
+      if (deptKey === 'delivery' || deptKey === 'deliveryfloor') {
         if (!doc.dyeing || doc.dyeing.length === 0) {
           const rawDyeing = paginatedDyeingOrdersMap[doc.orderNo] || [];
           if (rawDyeing.length > 0) {
@@ -1170,7 +1180,7 @@ export class OrderService {
     });
 
     // Populate unit and processName for dyeing, delivery, deliveryfloor
-    if (dept === 'dyeing' || dept === 'delivery' || dept === 'deliveryfloor') {
+    if (deptKey === 'dyeing' || deptKey === 'delivery' || deptKey === 'deliveryfloor') {
       const invalidStrings = new Set(['', '-', 'n/a', 'select', 'null', 'undefined']);
       paginatedDocs.forEach((doc) => {
         const dyeingItems =
@@ -1236,49 +1246,22 @@ export class OrderService {
       if (orderMap[p.orderNo]) paginatedOrderMap[p.orderNo] = orderMap[p.orderNo];
     });
 
-    // Merged orders for standard list consumption in Tracking Page
-    const mergedOrders = finalPaginatedDocs.map((doc: any) => {
+    const docByOrderNo = new Map<string, any>();
+    finalPaginatedDocs.forEach((doc: any) => docByOrderNo.set(doc.orderNo, doc));
+
+    const summaryByOrderNo = new Map<string, Record<string, any>>();
+    finalPaginatedDocs.forEach((doc: any) => {
       const oInfo = paginatedOrderMap[doc.orderNo] || {};
       const actual = doc[actualField] || {};
       const deptItems = doc[dbDept] || [];
-
-      let startDates: string[] = [];
-      let endDates: string[] = [];
-      if (dept === 'deliveryfloor') {
-        const floorItems = deptItems.filter((item: any) => {
-          const type = item.floorPlanType || item['Delivery Plan Type (Floor)'] || '';
-          return type === 'Confirm' || type === 'Tentative';
-        });
-        startDates = floorItems.map((i: any) => i.floorStartDate || i['Delivery Plan Start (Floor)'] || '').filter(Boolean);
-        endDates = floorItems.map((i: any) => i.floorEndDate || i['Delivery Plan End (Floor)'] || '').filter(Boolean);
-      } else {
-        startDates = deptItems.map((i: any) => i.startDate || i['Plan Start Date'] || i['Start Date'] || '').filter(Boolean);
-        endDates = deptItems.map((i: any) => i.endDate || i['Plan End Date'] || i['End Date'] || '').filter(Boolean);
-      }
-
-      if (startDates.length === 0 && endDates.length === 0) {
-        if (dept === 'knitting') {
-          if (oInfo.knitStart) startDates = [oInfo.knitStart];
-          if (oInfo.knitEnd) endDates = [oInfo.knitEnd];
-        } else if (dept === 'dyeing') {
-          if (oInfo.dyeStart) startDates = [oInfo.dyeStart];
-          if (oInfo.dyeEnd) endDates = [oInfo.dyeEnd];
-        } else if (dept === 'delivery' || dept === 'deliveryfloor') {
-          if (oInfo.deliStart) startDates = [oInfo.deliStart];
-          if (oInfo.deliEnd) endDates = [oInfo.deliEnd];
-        }
-      }
-
-      startDates.sort();
-      endDates.sort();
-      const planStart = startDates.length > 0 ? startDates[0] : '';
-      const planEnd = endDates.length > 0 ? endDates[endDates.length - 1] : '';
-
-      const { extProd, extBal } = OrderService.computeTrackingDeptValues(doc, dept);
+      const { planStart, planEnd } = extractTrackingPlanDates(deptKey, deptItems, oInfo);
+      const { extProd, extBal } = OrderService.computeTrackingDeptValues(doc, deptKey);
       doc.extProd = extProd;
       doc.extBal = extBal;
+      const startFields = resolveActualMilestoneFields(actual, 'Start');
+      const endFields = resolveActualMilestoneFields(actual, 'End');
 
-      return {
+      summaryByOrderNo.set(doc.orderNo, {
         orderNo: doc.orderNo,
         buyer: oInfo.buyer || doc.buyer || 'N/A',
         bookingDate: oInfo.bookingDate || '',
@@ -1288,14 +1271,38 @@ export class OrderService {
         planEnd,
         actualStart: actual.actualStart || '',
         actualEnd: actual.actualEnd || '',
+        startFailReason: startFields.failReason,
+        startRelatedDept: startFields.relatedDept,
+        endFailReason: endFields.failReason,
+        endRelatedDept: endFields.relatedDept,
         failReason: actual.failReason || actual.remarks || '',
         relatedDept: actual.relatedDept || '',
         status: actual.status || (actual.actualEnd ? 'Complete' : 'Pending'),
         unit: doc.unit || '',
         processName: doc.processName || '',
         planItems: deptItems,
-      };
+      });
     });
+
+    // Merged orders for standard list or criteria-row consumption in Tracking Page
+    const mergedOrders = isCriteriaView
+      ? paginatedEntries
+          .map((entry) => {
+            const base = summaryByOrderNo.get(entry.plan.orderNo);
+            if (!base) return null;
+            const crit = entry.criteria || 'Start';
+            return {
+              ...base,
+              rowId: `${base.orderNo}__${crit}`,
+              criteria: crit,
+              planDate: crit === 'Start' ? base.planStart : base.planEnd,
+              actualDate: crit === 'Start' ? base.actualStart : base.actualEnd,
+              failReason: crit === 'Start' ? base.startFailReason : base.endFailReason,
+              relatedDept: crit === 'Start' ? base.startRelatedDept : base.endRelatedDept,
+            };
+          })
+          .filter(Boolean)
+      : paginatedOrderNos.map((orderNo) => summaryByOrderNo.get(orderNo)).filter(Boolean);
 
     return {
       planDocs: finalPaginatedDocs,

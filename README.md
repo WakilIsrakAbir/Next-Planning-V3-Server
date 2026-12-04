@@ -88,6 +88,7 @@ All routes are under `/api` and, except login, need `Authorization: Bearer <toke
   someone else since is refused with 409 `{ code: 'CONFLICT', message, departments }` and nothing is written. Other errors:
   400 `{ code: 'INVALID', message }`, 404, 500. Answer: `{ message, planData, planStatuses, statusSynced, fingerprints }`.
   No role check, like `save-dates`, which stays unchanged for the old app and the Tracking pages.
+- `GET /api/orders/tracking/:dept` and `GET /api/orders/tracking-download/:dept`: support `Attach 01` milestone-criteria mode (`view=criteria`, `format=criteria`, `criteria=Start|End|Start,End`, `planMin`, `planMax`) and `deliverylock` alias via `src/utils/tracking-criteria.ts`, persisting per-milestone `startFailReason`/`startRelatedDept` and `endFailReason`/`endRelatedDept` with legacy fallback (`tests/tracking-criteria.test.ts`).
 - `PUT /api/orders/:orderNo/plan-guide` (`src/services/plan-guide.service.ts`): accepts color-wise
   `{ colorGuides: [{ colorKey?, color, yarnDate, yesIds }], version? }` or legacy `{ yesIds, dates, version? }`. Any signed-in user.
   The server computes each color's Auto Plan via Rules 01.1–05 (`src/utils/plan-guide-dates.ts`) using General Info Booking Qty,

@@ -5,6 +5,14 @@ import { DeptValidOrders } from '../models/DeptValidOrders.model.js';
 import { OrderService, isDeliverySplit, type DeliverySplitDept } from './order.service.js';
 import { normalizeItemId } from '../utils/item-matching.js';
 import { normalizeItemRow, matchKey, hasValue, copyFields, fillMissingFields } from '../utils/order-items.js';
+import {
+  calcTrackingConformanceResult,
+  extractTrackingPlanDates,
+  matchesDateBounds,
+  normalizeTrackingDept,
+  parseTrackingCriteria,
+  resolveActualMilestoneFields,
+} from '../utils/tracking-criteria.js';
 
 export class ReportExportService {
   /**
@@ -557,12 +565,23 @@ export class ReportExportService {
   static async generateTrackingReport(
     dept: string,
     allowedRawBuyers?: string[],
-    filters?: { buyer?: string; search?: string; status?: string }
+    filters?: {
+      buyer?: string;
+      search?: string;
+      status?: string;
+      criteria?: string;
+      planMin?: string;
+      planMax?: string;
+      format?: string;
+    }
   ): Promise<Buffer> {
-    const dbDept = dept === 'deliveryfloor' ? 'delivery' : dept;
+    const { deptKey, dbDept, actualField: actualKey } = normalizeTrackingDept(dept);
     const statusField = `${dbDept}PlanStatus`;
-    const actualKey = (dept === 'deliveryfloor' ? 'delivery' : dept) + 'Actual';
     const status = filters?.status || 'Pending';
+    const isCriteriaFormat = filters?.format === 'criteria';
+    const selectedCriteria = parseTrackingCriteria(filters?.criteria);
+    const planMin = filters?.planMin || '';
+    const planMax = filters?.planMax || '';
 
     const filter: Record<string, any> = { [statusField]: 'Confirm' };
 
@@ -575,9 +594,50 @@ export class ReportExportService {
     if (filters?.search) filter.orderNo = { $regex: filters.search, $options: 'i' };
     if (allowedRawBuyers) filter.buyer = { $in: allowedRawBuyers };
 
-    const confirmedOrders = await Order.find(filter).lean();
+    const confirmedOrders = await Order.find(filter).sort({ orderNo: -1 }).lean();
     const orderNos = confirmedOrders.map((o) => o.orderNo);
-    const planDocs = await OrderDate.find({ orderNo: { $in: orderNos } }).lean();
+
+    // Include orders whose PlanStatus changed after actuals save (matching OrderService.getTrackingData orphan logic).
+    const orphanMatch: any[] = [{ orderNo: { $nin: orderNos } }];
+    if (filters?.search) {
+      orphanMatch.push({ orderNo: { $regex: filters.search, $options: 'i' } });
+    }
+    const orphanPlanDocs = await OrderDate.find({
+      $and: orphanMatch,
+      $or: [
+        { [`${dbDept}Status`]: 'Confirm' },
+        { [`${actualKey}.actualStart`]: { $exists: true, $ne: '' } },
+        { [`${actualKey}.actualEnd`]: { $exists: true, $ne: '' } },
+        { [`${actualKey}.failReason`]: { $exists: true, $ne: '' } },
+        { [`${actualKey}.relatedDept`]: { $exists: true, $ne: '' } },
+        { [`${actualKey}.startFailReason`]: { $exists: true, $ne: '' } },
+        { [`${actualKey}.endFailReason`]: { $exists: true, $ne: '' } },
+        { [`${actualKey}.startRelatedDept`]: { $exists: true, $ne: '' } },
+        { [`${actualKey}.endRelatedDept`]: { $exists: true, $ne: '' } },
+      ],
+    }).lean();
+
+    let allOrders = [...confirmedOrders];
+    const orphanNos = orphanPlanDocs.map((d) => d.orderNo);
+    if (orphanNos.length > 0) {
+      const orphanOrderFilter: Record<string, any> = { orderNo: { $in: orphanNos } };
+      if (filters?.buyer) orphanOrderFilter.buyer = { $regex: filters.buyer, $options: 'i' };
+      if (allowedRawBuyers) {
+        if (orphanOrderFilter.buyer) {
+          orphanOrderFilter.$and = [{ buyer: orphanOrderFilter.buyer }, { buyer: { $in: allowedRawBuyers } }];
+          delete orphanOrderFilter.buyer;
+        } else {
+          orphanOrderFilter.buyer = { $in: allowedRawBuyers };
+        }
+      }
+      const orphanOrders = await Order.find(orphanOrderFilter).lean();
+      allOrders = [...confirmedOrders, ...orphanOrders].sort((a, b) =>
+        a.orderNo > b.orderNo ? -1 : a.orderNo < b.orderNo ? 1 : 0
+      );
+    }
+
+    const allOrderNos = allOrders.map((o) => o.orderNo);
+    const planDocs = await OrderDate.find({ orderNo: { $in: allOrderNos } }).lean();
 
     const planMap = new Map<string, any>();
     planDocs.forEach((p) => planMap.set(p.orderNo, p));
@@ -585,45 +645,13 @@ export class ReportExportService {
     const exportRows: any[] = [];
     const todayVal = new Date().setHours(0, 0, 0, 0);
 
-    const calcResult = (actualDate?: string, planDate?: string) => {
-      const hasActual = actualDate && actualDate.trim() !== '' && actualDate !== '-';
-      const hasPlan = planDate && planDate.trim() !== '' && planDate !== '-';
-      if (hasActual) {
-        if (!hasPlan) return '—';
-        return new Date(actualDate).setHours(0, 0, 0, 0) <= new Date(planDate).setHours(0, 0, 0, 0) ? 'Pass' : 'Fail';
-      }
-      if (hasPlan) {
-        if (new Date(planDate).setHours(0, 0, 0, 0) < todayVal) {
-          return 'Fail';
-        }
-      }
-      return '—';
-    };
-
     let sl = 1;
-    confirmedOrders.forEach((ord) => {
+    allOrders.forEach((ord) => {
       const plan = planMap.get(ord.orderNo);
       const actual = plan ? plan[actualKey] || {} : {};
       const deptPlanItems = plan ? plan[dbDept] || [] : [];
 
-      let planStart = '';
-      let planEnd = '';
-      if (Array.isArray(deptPlanItems) && deptPlanItems.length > 0) {
-        if (dept === 'deliveryfloor') {
-          const floorItems = deptPlanItems.filter(
-            (i: any) => i.floorPlanType === 'Confirm' || i.floorPlanType === 'Tentative'
-          );
-          const starts = floorItems.map((i: any) => i.floorStartDate).filter(Boolean).sort();
-          const ends = floorItems.map((i: any) => i.floorEndDate).filter(Boolean).sort();
-          if (starts.length) planStart = starts[0];
-          if (ends.length) planEnd = ends[ends.length - 1];
-        } else {
-          const starts = deptPlanItems.map((i: any) => i.startDate).filter(Boolean).sort();
-          const ends = deptPlanItems.map((i: any) => i.endDate).filter(Boolean).sort();
-          if (starts.length) planStart = starts[0];
-          if (ends.length) planEnd = ends[ends.length - 1];
-        }
-      }
+      const { planStart, planEnd } = extractTrackingPlanDates(deptKey, deptPlanItems, ord);
 
       const actualStart = actual.actualStart || '';
       const actualEnd = actual.actualEnd || '';
@@ -634,27 +662,49 @@ export class ReportExportService {
       if (status === 'Pending' && hasActualEnd) return;
       if (status === 'Complete' && !hasActualEnd) return;
 
-      const startResult = calcResult(actualStart, planStart);
-      const endResult = calcResult(actualEnd, planEnd);
-
       const dynCols: Record<string, any> = {};
       const { extProd, extBal } = OrderService.computeTrackingDeptValues(
         {
           uploadedItems: (ord as any)[`${dbDept}Items`] || [],
           [dbDept]: deptPlanItems,
         },
-        dept
+        deptKey
       );
-      if (dept === 'knitting') {
+      if (deptKey === 'knitting') {
         dynCols['Knit Prod.'] = extProd !== '' ? Number(extProd).toFixed(2) : '';
         dynCols['Knit Bal.'] = extBal !== '' ? Number(extBal).toFixed(2) : '';
-      } else if (dept === 'dyeing') {
+      } else if (deptKey === 'dyeing') {
         dynCols['Dyeing Prod.'] = extProd !== '' ? Number(extProd).toFixed(2) : '';
         dynCols['Dyeing Bal.'] = extBal !== '' ? Number(extBal).toFixed(2) : '';
-      } else if (dept === 'delivery' || dept === 'deliveryfloor') {
+      } else if (deptKey === 'delivery' || deptKey === 'deliveryfloor') {
         dynCols['NetDeliveryQtyKgs'] = extProd !== '' ? Number(extProd).toFixed(2) : '';
         dynCols['Deli. Bal.'] = extBal !== '' ? Number(extBal).toFixed(2) : '';
       }
+
+      if (isCriteriaFormat) {
+        for (const crit of selectedCriteria) {
+          const planDate = crit === 'Start' ? planStart : planEnd;
+          if ((planMin || planMax) && !matchesDateBounds(planDate, planMin, planMax)) continue;
+          const milestone = resolveActualMilestoneFields(actual, crit);
+          const result = calcTrackingConformanceResult(milestone.actualDate, planDate, todayVal);
+          exportRows.push({
+            'SL': sl++,
+            'Order/Booking No.': ord.orderNo,
+            'Buyer': ord.buyer,
+            ...dynCols,
+            'Plan Date': planDate,
+            'Criteria (Start or End)': crit,
+            'Actual Date': milestone.actualDate,
+            'Result': result,
+            'Fail Reason': milestone.failReason,
+            'Related Dept.': milestone.relatedDept,
+          });
+        }
+        return;
+      }
+
+      const startResult = calcTrackingConformanceResult(actualStart, planStart, todayVal);
+      const endResult = calcTrackingConformanceResult(actualEnd, planEnd, todayVal);
 
       exportRows.push({
         'SL': sl++,
@@ -674,7 +724,7 @@ export class ReportExportService {
 
     const wb = XLSX.utils.book_new();
     const ws = XLSX.utils.json_to_sheet(exportRows.length > 0 ? exportRows : [{ Message: 'No data available' }]);
-    XLSX.utils.book_append_sheet(wb, ws, `${dept.toUpperCase()} Tracking`);
+    XLSX.utils.book_append_sheet(wb, ws, `${deptKey.toUpperCase()} Tracking`);
 
     return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
   }
